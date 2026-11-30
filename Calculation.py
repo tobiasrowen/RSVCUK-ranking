@@ -1,5 +1,4 @@
 ## RSVCUK ranking calculator
-
 grade_1 = 200
 grade_2 = 100
 grade_3 = 50
