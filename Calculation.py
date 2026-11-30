@@ -1,6 +1,46 @@
 
+"""
+=========================================================
+RSVCUK RANKING CALCULATOR
+=========================================================
+
+Purpose:
+    Calculate and display RSVCUK sailing rankings using
+    the World Sailing points formula.
+
+Features:
+    - Add multiple sailing events.
+    - Assign an event grade.
+    - Add crews and their finishing positions.
+    - Save and remove events.
+    - Calculate points for each crew.
+    - Combine points across multiple events.
+    - Display a final leaderboard.
+
+Points Formula:
+    Points = E * (N - P + 1) / N
+
+Where:
+    E = Starting points for the event grade.
+    N = Number of competitors in the event.
+    P = Finishing position.
+
+Points are rounded to the nearest whole number.
+
+=========================================================
+"""
+
 import tkinter as tk
 from tkinter import ttk, messagebox
+
+
+# ========================================================
+# 1. EVENT GRADE SETTINGS
+# ========================================================
+
+# Each event grade has a starting points value.
+# These values can be changed here without changing
+# the rest of the program.
 
 GRADE_POINTS = {
     "Grade 1 - Nationals": 200,
@@ -9,47 +49,97 @@ GRADE_POINTS = {
 }
 
 
+# ========================================================
+# 2. MAIN APPLICATION CLASS
+# ========================================================
+
 class RankingCalculator:
 
     def __init__(self, root):
+
+        """
+        Initialise the application.
+
+        This function creates the main window, sets up
+        the data storage and builds the graphical interface.
+        """
+
         self.root = root
+
+        # Window settings
         self.root.title("RSVCUK Ranking Calculator")
         self.root.configure(bg="#edf1f5")
 
+        # ------------------------------------------------
+        # DATA STORAGE
+        # ------------------------------------------------
+
+        # Stores all events which have been saved.
         self.events = []
+
+        # Temporarily stores crews being entered into
+        # the current event before it is saved.
         self.current_crews = []
 
-        # Fit the available screen without scrolling
+        # ------------------------------------------------
+        # WINDOW SIZE
+        # ------------------------------------------------
+
+        # Find the available screen dimensions.
         screen_w = root.winfo_screenwidth()
         screen_h = root.winfo_screenheight()
 
+        # Set the window size to fit the screen.
         width = min(1100, screen_w - 40)
         height = min(750, screen_h - 80)
 
-        root.geometry(
+        self.root.geometry(
             f"{width}x{height}+0+0"
         )
 
-        root.minsize(
+        # Set a minimum window size.
+        self.root.minsize(
             min(650, screen_w),
             min(450, screen_h)
         )
 
-        # Main responsive grid
+        # ------------------------------------------------
+        # MAIN WINDOW GRID
+        # ------------------------------------------------
+
+        # Allow the main content to expand with the window.
         root.grid_columnconfigure(0, weight=1)
         root.grid_rowconfigure(1, weight=1)
 
-        # Header
+        # Build the graphical interface.
+        self.create_header()
+        self.create_main_layout()
+
+
+    # ====================================================
+    # 3. CREATE APPLICATION HEADER
+    # ====================================================
+
+    def create_header(self):
+
+        """
+        Creates the title and subtitle at the top
+        of the application.
+        """
+
         header = tk.Frame(
-            root,
+            self.root,
             bg="#16365c",
             pady=12
         )
+
         header.grid(
-            row=0, column=0,
+            row=0,
+            column=0,
             sticky="ew"
         )
 
+        # Main application title.
         tk.Label(
             header,
             text="RSVCUK RANKING CALCULATOR",
@@ -58,6 +148,7 @@ class RankingCalculator:
             bg="#16365c"
         ).pack()
 
+        # Application subtitle.
         tk.Label(
             header,
             text="World Sailing Ranking Points System",
@@ -66,31 +157,58 @@ class RankingCalculator:
             bg="#16365c"
         ).pack()
 
-        # Main content
+
+    # ====================================================
+    # 4. CREATE MAIN APPLICATION LAYOUT
+    # ====================================================
+
+    def create_main_layout(self):
+
+        """
+        Creates the main application layout.
+
+        The interface is split into two columns:
+
+        LEFT:
+            Event details and crew entry.
+
+        RIGHT:
+            Saved events and ranking controls.
+
+        This layout reduces the need for scrolling.
+        """
+
         content = tk.Frame(
-            root,
+            self.root,
             bg="#edf1f5",
             padx=12,
             pady=12
         )
 
         content.grid(
-            row=1, column=0,
+            row=1,
+            column=0,
             sticky="nsew"
         )
 
+        # Make both columns expand equally.
         content.grid_columnconfigure(0, weight=1)
         content.grid_columnconfigure(1, weight=1)
+
         content.grid_rowconfigure(1, weight=1)
 
-        # LEFT SIDE: Event and crew entry
+        # ------------------------------------------------
+        # LEFT COLUMN
+        # ------------------------------------------------
+
         left = tk.Frame(
             content,
             bg="#edf1f5"
         )
 
         left.grid(
-            row=0, column=0,
+            row=0,
+            column=0,
             rowspan=2,
             sticky="nsew",
             padx=6
@@ -98,9 +216,48 @@ class RankingCalculator:
 
         left.grid_columnconfigure(0, weight=1)
 
-        # Event details
+        # Create the event and crew input sections.
+        self.create_event_details(left)
+        self.create_crew_section(left)
+
+        # ------------------------------------------------
+        # RIGHT COLUMN
+        # ------------------------------------------------
+
+        right = tk.Frame(
+            content,
+            bg="#edf1f5"
+        )
+
+        right.grid(
+            row=0,
+            column=1,
+            sticky="nsew",
+            padx=6
+        )
+
+        right.grid_columnconfigure(0, weight=1)
+
+        # Create saved events and ranking controls.
+        self.create_saved_events(right)
+        self.create_ranking_controls(right)
+
+
+    # ====================================================
+    # 5. EVENT DETAILS SECTION
+    # ====================================================
+
+    def create_event_details(self, parent):
+
+        """
+        Creates the event information input section.
+
+        The event name and grade are entered once,
+        regardless of how many crews participate.
+        """
+
         event_frame = tk.LabelFrame(
-            left,
+            parent,
             text="Event Details",
             font=("Arial", 11, "bold"),
             bg="white",
@@ -113,29 +270,44 @@ class RankingCalculator:
             pady=6
         )
 
+        # Event name label.
         tk.Label(
             event_frame,
             text="Event Name",
             bg="white"
-        ).grid(row=0, column=0, sticky="w", pady=5)
+        ).grid(
+            row=0,
+            column=0,
+            sticky="w",
+            pady=5
+        )
 
+        # Event name input.
         self.event_name = tk.Entry(
             event_frame,
             font=("Arial", 11)
         )
 
         self.event_name.grid(
-            row=0, column=1,
+            row=0,
+            column=1,
             sticky="ew",
             padx=8
         )
 
+        # Event grade label.
         tk.Label(
             event_frame,
             text="Event Grade",
             bg="white"
-        ).grid(row=1, column=0, sticky="w", pady=5)
+        ).grid(
+            row=1,
+            column=0,
+            sticky="w",
+            pady=5
+        )
 
+        # Dropdown for selecting event grade.
         self.event_grade = ttk.Combobox(
             event_frame,
             values=list(GRADE_POINTS.keys()),
@@ -145,16 +317,35 @@ class RankingCalculator:
         self.event_grade.current(0)
 
         self.event_grade.grid(
-            row=1, column=1,
+            row=1,
+            column=1,
             sticky="ew",
             padx=8
         )
 
-        event_frame.grid_columnconfigure(1, weight=1)
+        # Allow the input column to expand.
+        event_frame.grid_columnconfigure(
+            1,
+            weight=1
+        )
 
-        # Crew input
+
+    # ====================================================
+    # 6. CREW ENTRY SECTION
+    # ====================================================
+
+    def create_crew_section(self, parent):
+
+        """
+        Creates the section where crews and positions
+        are entered for the current event.
+
+        Crews are stored temporarily until Save Event
+        is pressed.
+        """
+
         crew_frame = tk.LabelFrame(
-            left,
+            parent,
             text="Crew Results",
             font=("Arial", 11, "bold"),
             bg="white",
@@ -171,6 +362,7 @@ class RankingCalculator:
         crew_frame.grid_columnconfigure(0, weight=1)
         crew_frame.grid_rowconfigure(3, weight=1)
 
+        # Input headings.
         tk.Label(
             crew_frame,
             text="Crew Name",
@@ -183,24 +375,30 @@ class RankingCalculator:
             bg="white"
         ).grid(row=0, column=1, sticky="w")
 
+        # Crew name input.
         self.crew_name = tk.Entry(crew_frame)
+
         self.crew_name.grid(
-            row=1, column=0,
+            row=1,
+            column=0,
             sticky="ew",
             padx=(0, 5),
             pady=5
         )
 
+        # Finishing position input.
         self.position = tk.Entry(
             crew_frame,
             width=8
         )
 
         self.position.grid(
-            row=1, column=1,
+            row=1,
+            column=1,
             padx=5
         )
 
+        # Button to add a crew.
         tk.Button(
             crew_frame,
             text="Add Crew",
@@ -208,11 +406,15 @@ class RankingCalculator:
             bg="#2471a3",
             fg="white"
         ).grid(
-            row=1, column=2,
+            row=1,
+            column=2,
             padx=5
         )
 
-        # Crew table
+        # ------------------------------------------------
+        # CREW RESULTS TABLE
+        # ------------------------------------------------
+
         self.crew_table = ttk.Treeview(
             crew_frame,
             columns=("crew", "position"),
@@ -220,19 +422,35 @@ class RankingCalculator:
             height=7
         )
 
-        self.crew_table.heading("crew", text="Crew Name")
-        self.crew_table.heading("position", text="Position")
+        self.crew_table.heading(
+            "crew",
+            text="Crew Name"
+        )
 
-        self.crew_table.column("crew", width=180)
-        self.crew_table.column("position", width=80)
+        self.crew_table.heading(
+            "position",
+            text="Position"
+        )
+
+        self.crew_table.column(
+            "crew",
+            width=180
+        )
+
+        self.crew_table.column(
+            "position",
+            width=80
+        )
 
         self.crew_table.grid(
-            row=3, column=0,
+            row=3,
+            column=0,
             columnspan=3,
             sticky="nsew",
             pady=8
         )
 
+        # Remove crew button.
         tk.Button(
             crew_frame,
             text="Remove Selected Crew",
@@ -240,11 +458,13 @@ class RankingCalculator:
             bg="#c0392b",
             fg="white"
         ).grid(
-            row=4, column=0,
+            row=4,
+            column=0,
             columnspan=3,
             pady=5
         )
 
+        # Save event button.
         tk.Button(
             crew_frame,
             text="SAVE EVENT",
@@ -254,28 +474,27 @@ class RankingCalculator:
             font=("Arial", 11, "bold"),
             pady=7
         ).grid(
-            row=5, column=0,
+            row=5,
+            column=0,
             columnspan=3,
             sticky="ew",
             pady=5
         )
 
-        # RIGHT SIDE: Saved events
-        right = tk.Frame(
-            content,
-            bg="#edf1f5"
-        )
 
-        right.grid(
-            row=0, column=1,
-            sticky="nsew",
-            padx=6
-        )
+    # ====================================================
+    # 7. SAVED EVENTS SECTION
+    # ====================================================
 
-        right.grid_columnconfigure(0, weight=1)
+    def create_saved_events(self, parent):
+
+        """
+        Creates the table showing all events which
+        have been successfully saved.
+        """
 
         saved_frame = tk.LabelFrame(
-            right,
+            parent,
             text="Saved Events",
             font=("Arial", 11, "bold"),
             bg="white",
@@ -289,6 +508,7 @@ class RankingCalculator:
             pady=6
         )
 
+        # Table displaying saved event information.
         self.event_table = ttk.Treeview(
             saved_frame,
             columns=("event", "grade", "crews"),
@@ -296,22 +516,44 @@ class RankingCalculator:
             height=8
         )
 
-        self.event_table.heading("event", text="Event")
-        self.event_table.heading("grade", text="Grade")
-        self.event_table.heading("crews", text="Crews")
+        self.event_table.heading(
+            "event",
+            text="Event"
+        )
 
-        self.event_table.column("event", width=150)
-        self.event_table.column("grade", width=65)
-        self.event_table.column("crews", width=55)
+        self.event_table.heading(
+            "grade",
+            text="Grade"
+        )
+
+        self.event_table.heading(
+            "crews",
+            text="Crews"
+        )
+
+        self.event_table.column(
+            "event",
+            width=150
+        )
+
+        self.event_table.column(
+            "grade",
+            width=65
+        )
+
+        self.event_table.column(
+            "crews",
+            width=55
+        )
 
         self.event_table.pack(
             fill="both",
             expand=True
         )
 
-        # Delete event button
+        # Button to remove a saved event.
         tk.Button(
-            right,
+            parent,
             text="Remove Selected Event",
             command=self.remove_event,
             bg="#c0392b",
@@ -321,9 +563,20 @@ class RankingCalculator:
             pady=5
         )
 
-        # Calculate rankings
+
+    # ====================================================
+    # 8. RANKING CONTROLS
+    # ====================================================
+
+    def create_ranking_controls(self, parent):
+
+        """
+        Creates the main Calculate Rankings button
+        and displays the points formula.
+        """
+
         tk.Button(
-            right,
+            parent,
             text="CALCULATE RANKINGS",
             command=self.calculate,
             bg="#16365c",
@@ -335,75 +588,125 @@ class RankingCalculator:
             pady=12
         )
 
+        # Display the formula used by the application.
         tk.Label(
-            right,
-            text="Points = E × (N - P + 1) / N",
+            parent,
+            text="Points = E * (N - P + 1) / N",
             font=("Arial", 10, "italic"),
             bg="#edf1f5",
             fg="#555555"
         ).pack(pady=5)
 
         tk.Label(
-            right,
+            parent,
             text="Points rounded to nearest whole number",
             font=("Arial", 9),
             bg="#edf1f5",
             fg="#555555"
         ).pack(pady=3)
 
+
+    # ====================================================
+    # 9. ADD A CREW
+    # ====================================================
+
     def add_crew(self):
+
+        """
+        Reads the crew name and finishing position.
+
+        Checks that the information is valid before
+        adding the crew to the current event.
+        """
 
         crew = self.crew_name.get().strip()
         position = self.position.get().strip()
 
+        # Check that both fields have been completed.
         if not crew or not position:
+
             messagebox.showerror(
                 "Error",
                 "Enter crew name and position."
             )
+
             return
 
+        # Check that the position is a positive integer.
         try:
+
             position = int(position)
+
             if position < 1:
                 raise ValueError
+
         except ValueError:
+
             messagebox.showerror(
                 "Error",
                 "Position must be a positive whole number."
             )
+
             return
 
+        # Prevent the same crew being entered twice.
         if any(
             c["crew"].lower() == crew.lower()
             for c in self.current_crews
         ):
+
             messagebox.showerror(
                 "Error",
                 "Crew already added."
             )
+
             return
 
+        # Store the crew in the temporary event list.
         self.current_crews.append({
+
             "crew": crew,
             "position": position
+
         })
 
+        # Update the crew table.
         self.refresh_crews()
 
+        # Clear the input boxes for the next crew.
         self.crew_name.delete(0, tk.END)
         self.position.delete(0, tk.END)
+
+        # Return focus to the crew name field.
         self.crew_name.focus()
+
+
+    # ====================================================
+    # 10. REFRESH CREW TABLE
+    # ====================================================
 
     def refresh_crews(self):
 
+        """
+        Refreshes the current crew table.
+
+        Crews are displayed in finishing-position order.
+        """
+
+        # Remove all existing rows.
         for item in self.crew_table.get_children():
+
             self.crew_table.delete(item)
 
-        for crew in sorted(
+        # Sort crews by their finishing position.
+        sorted_crews = sorted(
             self.current_crews,
             key=lambda x: x["position"]
-        ):
+        )
+
+        # Insert the updated crew information.
+        for crew in sorted_crews:
+
             self.crew_table.insert(
                 "",
                 "end",
@@ -413,83 +716,141 @@ class RankingCalculator:
                 )
             )
 
+
+    # ====================================================
+    # 11. REMOVE A CREW
+    # ====================================================
+
     def remove_crew(self):
+
+        """
+        Removes a selected crew from the current event.
+        """
 
         selected = self.crew_table.selection()
 
         if not selected:
+
             messagebox.showwarning(
                 "Error",
                 "Select a crew first."
             )
+
             return
 
+        # Remove each selected crew.
         for item in selected:
+
             name = self.crew_table.item(
-                item, "values"
+                item,
+                "values"
             )[0]
 
             self.current_crews = [
-                c for c in self.current_crews
-                if c["crew"] != name
+
+                crew for crew in self.current_crews
+                if crew["crew"] != name
+
             ]
 
+        # Update the table after removal.
         self.refresh_crews()
 
+
+    # ====================================================
+    # 12. SAVE AN EVENT
+    # ====================================================
+
     def save_event(self):
+
+        """
+        Saves the current event and its crews.
+
+        Before saving, the application checks that:
+            - An event name has been entered.
+            - At least one crew has been added.
+            - The event name is not already saved.
+            - Every finishing position is unique.
+            - Positions run from 1 to the crew count.
+        """
 
         name = self.event_name.get().strip()
         grade = self.event_grade.get()
 
+        # Check that an event name and crews exist.
         if not name or not self.current_crews:
+
             messagebox.showerror(
                 "Error",
                 "Enter event name and add crews."
             )
+
             return
 
+        # Prevent duplicate event names.
         if any(
-            e["name"].lower() == name.lower()
-            for e in self.events
+            event["name"].lower() == name.lower()
+            for event in self.events
         ):
+
             messagebox.showerror(
                 "Error",
                 "Event already saved."
             )
+
             return
 
+        # Extract all finishing positions.
         positions = [
-            c["position"] for c in self.current_crews
+
+            crew["position"]
+            for crew in self.current_crews
+
         ]
 
         count = len(self.current_crews)
 
+        # Ensure positions are consecutive and unique.
         if sorted(positions) != list(range(1, count + 1)):
+
             messagebox.showerror(
                 "Error",
                 f"Positions must run from 1 to {count}."
             )
+
             return
 
+        # Store the event and a copy of its crew list.
         self.events.append({
+
             "name": name,
             "grade": grade,
             "crews": self.current_crews.copy()
+
         })
 
+        # Add the saved event to the events table.
         self.event_table.insert(
+
             "",
             "end",
+
             values=(
+
                 name,
                 grade.split(" - ")[0],
                 count
+
             )
+
         )
 
+        # Clear the temporary crew list.
         self.current_crews.clear()
+
         self.refresh_crews()
 
+        # Reset the event input fields.
         self.event_name.delete(0, tk.END)
         self.event_grade.current(0)
 
@@ -498,132 +859,282 @@ class RankingCalculator:
             f"{name} saved successfully."
         )
 
+
+    # ====================================================
+    # 13. REMOVE A SAVED EVENT
+    # ====================================================
+
     def remove_event(self):
+
+        """
+        Removes a selected event from the saved events
+        list and from the application's stored data.
+        """
 
         selected = self.event_table.selection()
 
         if not selected:
+
             messagebox.showwarning(
                 "Error",
                 "Select an event first."
             )
+
             return
 
+        # Remove the selected events.
         for item in selected:
+
             name = self.event_table.item(
-                item, "values"
+                item,
+                "values"
             )[0]
 
+            # Remove the event from the data list.
             self.events = [
-                e for e in self.events
-                if e["name"] != name
+
+                event for event in self.events
+                if event["name"] != name
+
             ]
 
+            # Remove the event from the GUI table.
             self.event_table.delete(item)
+
+
+    # ====================================================
+    # 14. CALCULATE RANKINGS
+    # ====================================================
 
     def calculate(self):
 
+        """
+        Calculates the points for every crew across
+        all saved events.
+
+        Points from different events are added together
+        to produce each crew's overall score.
+
+        The final leaderboard is sorted from highest
+        points to lowest points.
+        """
+
+        # Ensure that at least one event has been saved.
         if not self.events:
+
             messagebox.showerror(
                 "Error",
                 "Save at least one event."
             )
+
             return
 
+        # Dictionary to store each crew's total points.
         totals = {}
 
+        # Process every saved event.
         for event in self.events:
 
+            # Number of competitors in this event.
             numcomp = len(event["crews"])
+
+            # Starting points for this event's grade.
             event_points = GRADE_POINTS[event["grade"]]
 
+            # Calculate points for every crew.
             for crew in event["crews"]:
 
                 name = crew["crew"]
                 position = crew["position"]
 
+                # ----------------------------------------
+                # WORLD SAILING POINTS FORMULA
+                # ----------------------------------------
+
+                # E = Event grade points.
+                # N = Number of competitors.
+                # P = Finishing position.
+                #
+                # The result is rounded to the nearest
+                # whole number before being added.
+
                 points = round(
+
                     event_points *
                     (numcomp - position + 1)
                     / numcomp
+
                 )
 
+                # Add the points to the crew's total.
                 totals[name] = (
+
                     totals.get(name, 0) + points
+
                 )
 
+        # Sort the leaderboard by total points.
+        # Highest scoring crew appears first.
         ranking = sorted(
+
             totals.items(),
             key=lambda x: x[1],
             reverse=True
+
         )
 
-        window = tk.Toplevel(self.root)
-        window.title("RSVCUK Leaderboard")
+        # Display the results in a separate window.
+        self.show_leaderboard(ranking)
 
+
+    # ====================================================
+    # 15. DISPLAY THE LEADERBOARD
+    # ====================================================
+
+    def show_leaderboard(self, ranking):
+
+        """
+        Creates a separate leaderboard window.
+
+        Displays:
+            - Overall position.
+            - Crew name.
+            - Total points.
+        """
+
+        window = tk.Toplevel(self.root)
+
+        window.title("RSVCUK Leaderboard")
+        window.configure(bg="#edf1f5")
+
+        # Set leaderboard window dimensions.
         screen_w = window.winfo_screenwidth()
         screen_h = window.winfo_screenheight()
 
         window.geometry(
+
             f"{min(800, screen_w-40)}x"
             f"{min(600, screen_h-80)}"
+
         )
 
+        # Attempt to maximise the leaderboard.
         try:
+
             window.state("zoomed")
+
         except tk.TclError:
+
             pass
 
-        window.configure(bg="#edf1f5")
-
+        # Leaderboard title.
         tk.Label(
+
             window,
             text="RSVCUK LEADERBOARD",
             font=("Arial", 23, "bold"),
             bg="#16365c",
             fg="white",
             pady=15
+
         ).pack(fill="x")
 
+        # -----------------------------------------------
+        # LEADERBOARD TABLE
+        # -----------------------------------------------
+
         table = ttk.Treeview(
+
             window,
             columns=("rank", "crew", "points"),
             show="headings"
+
         )
 
-        table.heading("rank", text="Rank")
-        table.heading("crew", text="Crew")
-        table.heading("points", text="Total Points")
+        table.heading(
+            "rank",
+            text="Rank"
+        )
 
-        table.column("rank", width=100, anchor="center")
-        table.column("crew", width=350)
-        table.column("points", width=150, anchor="center")
+        table.heading(
+            "crew",
+            text="Crew"
+        )
+
+        table.heading(
+            "points",
+            text="Total Points"
+        )
+
+        table.column(
+            "rank",
+            width=100,
+            anchor="center"
+        )
+
+        table.column(
+            "crew",
+            width=350
+        )
+
+        table.column(
+            "points",
+            width=150,
+            anchor="center"
+        )
 
         table.pack(
+
             fill="both",
             expand=True,
             padx=20,
             pady=20
+
         )
 
+        # Insert each crew into the leaderboard.
         for rank, (crew, points) in enumerate(
-            ranking, 1
+            ranking,
+            1
         ):
+
             table.insert(
+
                 "",
                 "end",
-                values=(rank, crew, points)
+
+                values=(
+
+                    rank,
+                    crew,
+                    points
+
+                )
+
             )
 
+        # Display the total number of events.
         tk.Label(
+
             window,
             text=f"Total events: {len(self.events)}",
             font=("Arial", 12, "bold"),
             bg="#edf1f5"
+
         ).pack(pady=10)
 
 
+# ========================================================
+# 16. START THE APPLICATION
+# ========================================================
+
 if __name__ == "__main__":
+
+    # Create the main Tkinter window.
     root = tk.Tk()
+
+    # Create the ranking calculator.
     app = RankingCalculator(root)
+
+    # Start the application event loop.
     root.mainloop()
