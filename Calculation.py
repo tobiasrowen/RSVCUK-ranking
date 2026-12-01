@@ -644,6 +644,19 @@ class RankingCalculator:
             fill="both",
             expand=True
         )
+        self.event_table.bind("<Double-1>", self.edit_event)
+
+        # Open the selected event to review or correct its results.
+        tk.Button(
+            parent,
+            text="View / Edit Selected Event",
+            command=self.edit_event,
+            bg="#2471a3",
+            fg="white"
+        ).pack(
+            fill="x",
+            pady=5
+        )
 
         # Button to remove a saved event.
         tk.Button(
@@ -969,6 +982,366 @@ class RankingCalculator:
     # ====================================================
     # 13. REMOVE A SAVED EVENT
     # ====================================================
+
+    def edit_event(self, event=None):
+
+        """Open an editor for a saved event and its crew results."""
+
+        if event is not None:
+            clicked_item = self.event_table.identify_row(event.y)
+            if not clicked_item:
+                return
+            self.event_table.selection_set(clicked_item)
+            self.event_table.focus(clicked_item)
+
+        selected = self.event_table.selection()
+        if len(selected) != 1:
+            messagebox.showwarning(
+                "Select Event",
+                "Select one event to view or edit."
+            )
+            return
+
+        selected_name = self.event_table.item(selected[0], "values")[0]
+        event = next(
+            (saved_event for saved_event in self.events
+             if saved_event["name"] == selected_name),
+            None
+        )
+        if event is None:
+            messagebox.showerror(
+                "Event Not Found",
+                "The selected event could not be found."
+            )
+            return
+
+        editor = tk.Toplevel(self.root)
+        editor.title(f"View / Edit Event: {event['name']}")
+        editor.transient(self.root)
+        editor.geometry("680x560")
+        editor.minsize(550, 450)
+
+        details = tk.LabelFrame(
+            editor,
+            text="Event Details",
+            padx=10,
+            pady=8
+        )
+        details.pack(fill="x", padx=12, pady=(12, 6))
+        details.grid_columnconfigure(1, weight=1)
+
+        tk.Label(details, text="Event Name").grid(
+            row=0, column=0, sticky="w", pady=4
+        )
+        name_entry = tk.Entry(details)
+        name_entry.grid(row=0, column=1, sticky="ew", padx=8, pady=4)
+        name_entry.insert(0, event["name"])
+
+        tk.Label(details, text="Event Grade").grid(
+            row=1, column=0, sticky="w", pady=4
+        )
+        grade_choice = ttk.Combobox(
+            details,
+            values=list(GRADE_POINTS.keys()),
+            state="readonly"
+        )
+        grade_choice.set(event["grade"])
+        grade_choice.grid(row=1, column=1, sticky="ew", padx=8, pady=4)
+
+        results_frame = tk.LabelFrame(
+            editor,
+            text="Crew Results",
+            padx=10,
+            pady=8
+        )
+        results_frame.pack(fill="both", expand=True, padx=12, pady=6)
+        results_frame.grid_columnconfigure(0, weight=1)
+        results_frame.grid_rowconfigure(0, weight=1)
+
+        result_table = ttk.Treeview(
+            results_frame,
+            columns=("crew", "position"),
+            show="headings",
+            selectmode="extended"
+        )
+        result_table.heading("crew", text="Crew Name")
+        result_table.heading("position", text="Position")
+        result_table.column("crew", width=360)
+        result_table.column("position", width=100, anchor="center")
+        result_table.grid(row=0, column=0, sticky="nsew")
+
+        scrollbar = ttk.Scrollbar(
+            results_frame,
+            orient="vertical",
+            command=result_table.yview
+        )
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        result_table.configure(yscrollcommand=scrollbar.set)
+
+        draft_crews = [crew.copy() for crew in event["crews"]]
+
+        def refresh_results():
+            for item in result_table.get_children():
+                result_table.delete(item)
+
+            for crew in sorted(draft_crews, key=lambda result: result["position"]):
+                result_table.insert(
+                    "",
+                    "end",
+                    values=(crew["crew"], crew["position"])
+                )
+
+        input_frame = tk.Frame(editor, padx=12, pady=5)
+        input_frame.pack(fill="x")
+        input_frame.grid_columnconfigure(0, weight=1)
+
+        tk.Label(input_frame, text="Crew Name").grid(
+            row=0, column=0, sticky="w"
+        )
+        tk.Label(input_frame, text="Position").grid(
+            row=0, column=1, sticky="w", padx=8
+        )
+        crew_entry = tk.Entry(input_frame)
+        crew_entry.grid(row=1, column=0, sticky="ew", padx=(0, 5), pady=4)
+        position_entry = tk.Entry(input_frame, width=8)
+        position_entry.grid(row=1, column=1, padx=8, pady=4)
+
+        def read_result_inputs():
+            crew_name = crew_entry.get().strip()
+            if not crew_name:
+                messagebox.showerror(
+                    "Invalid Result",
+                    "Enter a crew name.",
+                    parent=editor
+                )
+                return None
+
+            try:
+                position = int(position_entry.get().strip())
+                if position < 1:
+                    raise ValueError
+            except ValueError:
+                messagebox.showerror(
+                    "Invalid Result",
+                    "Position must be a positive whole number.",
+                    parent=editor
+                )
+                return None
+
+            return crew_name, position
+
+        def clear_result_inputs():
+            crew_entry.delete(0, tk.END)
+            position_entry.delete(0, tk.END)
+
+        def add_result():
+            result = read_result_inputs()
+            if result is None:
+                return
+
+            crew_name, position = result
+            if any(
+                crew["crew"].lower() == crew_name.lower()
+                for crew in draft_crews
+            ):
+                messagebox.showerror(
+                    "Duplicate Crew",
+                    "That crew is already in this event.",
+                    parent=editor
+                )
+                return
+
+            draft_crews.append({"crew": crew_name, "position": position})
+            refresh_results()
+            clear_result_inputs()
+
+        def update_result():
+            selected_results = result_table.selection()
+            if len(selected_results) != 1:
+                messagebox.showwarning(
+                    "Select Result",
+                    "Select one crew result to update.",
+                    parent=editor
+                )
+                return
+
+            result = read_result_inputs()
+            if result is None:
+                return
+
+            previous_name = result_table.item(
+                selected_results[0], "values"
+            )[0]
+            crew_to_update = next(
+                crew for crew in draft_crews
+                if crew["crew"] == previous_name
+            )
+            crew_name, position = result
+
+            if any(
+                crew is not crew_to_update
+                and crew["crew"].lower() == crew_name.lower()
+                for crew in draft_crews
+            ):
+                messagebox.showerror(
+                    "Duplicate Crew",
+                    "That crew is already in this event.",
+                    parent=editor
+                )
+                return
+
+            crew_to_update.update({"crew": crew_name, "position": position})
+            refresh_results()
+            clear_result_inputs()
+
+        def remove_results():
+            selected_results = result_table.selection()
+            if not selected_results:
+                messagebox.showwarning(
+                    "Select Result",
+                    "Select at least one crew result to remove.",
+                    parent=editor
+                )
+                return
+
+            removed_names = {
+                result_table.item(item, "values")[0]
+                for item in selected_results
+            }
+            draft_crews[:] = [
+                crew for crew in draft_crews
+                if crew["crew"] not in removed_names
+            ]
+            refresh_results()
+            clear_result_inputs()
+
+        def load_selected_result(event):
+            selected_results = event.widget.selection()
+            if len(selected_results) != 1:
+                return
+
+            crew_name, position = event.widget.item(
+                selected_results[0], "values"
+            )
+            clear_result_inputs()
+            crew_entry.insert(0, crew_name)
+            position_entry.insert(0, position)
+
+        result_table.bind("<<TreeviewSelect>>", load_selected_result)
+
+        result_actions = tk.Frame(editor, padx=12)
+        result_actions.pack(fill="x", pady=4)
+        tk.Button(
+            result_actions,
+            text="Add Result",
+            command=add_result,
+            bg="#2471a3",
+            fg="white"
+        ).pack(side="left", padx=(0, 5))
+        tk.Button(
+            result_actions,
+            text="Update Selected",
+            command=update_result,
+            bg="#2471a3",
+            fg="white"
+        ).pack(side="left", padx=5)
+        tk.Button(
+            result_actions,
+            text="Remove Selected",
+            command=remove_results,
+            bg="#c0392b",
+            fg="white"
+        ).pack(side="left", padx=5)
+
+        def save_changes():
+            name = name_entry.get().strip()
+            grade = grade_choice.get()
+
+            if not name or not draft_crews:
+                messagebox.showerror(
+                    "Invalid Event",
+                    "Enter an event name and add at least one crew result.",
+                    parent=editor
+                )
+                return
+
+            if grade not in GRADE_POINTS:
+                messagebox.showerror(
+                    "Invalid Grade",
+                    "Select a valid event grade.",
+                    parent=editor
+                )
+                return
+
+            if any(
+                saved_event is not event
+                and saved_event["name"].lower() == name.lower()
+                for saved_event in self.events
+            ):
+                messagebox.showerror(
+                    "Duplicate Event",
+                    "An event with that name is already saved.",
+                    parent=editor
+                )
+                return
+
+            positions = [crew["position"] for crew in draft_crews]
+            if sorted(positions) != list(range(1, len(draft_crews) + 1)):
+                messagebox.showerror(
+                    "Invalid Positions",
+                    f"Positions must run from 1 to {len(draft_crews)}.",
+                    parent=editor
+                )
+                return
+
+            updated_event = {
+                "name": name,
+                "grade": grade,
+                "crews": draft_crews.copy()
+            }
+            updated_events = [
+                updated_event if saved_event is event else saved_event
+                for saved_event in self.events
+            ]
+
+            try:
+                self.save_events(updated_events)
+            except OSError as error:
+                messagebox.showerror(
+                    "Database Error",
+                    f"Could not update the ranking database:\n{error}",
+                    parent=editor
+                )
+                return
+
+            self.events = updated_events
+            self.refresh_saved_events()
+            editor.destroy()
+            messagebox.showinfo(
+                "Saved",
+                f"{name} updated successfully.",
+                parent=self.root
+            )
+
+        event_actions = tk.Frame(editor, padx=12, pady=10)
+        event_actions.pack(fill="x")
+        tk.Button(
+            event_actions,
+            text="Save Changes",
+            command=save_changes,
+            bg="#218838",
+            fg="white",
+            font=("Arial", 10, "bold")
+        ).pack(side="right", padx=5)
+        tk.Button(
+            event_actions,
+            text="Cancel",
+            command=editor.destroy
+        ).pack(side="right", padx=5)
+
+        refresh_results()
+        editor.grab_set()
+
 
     def remove_event(self):
 
