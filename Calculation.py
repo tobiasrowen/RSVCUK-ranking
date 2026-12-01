@@ -13,6 +13,7 @@ Features:
     - Assign an event grade.
     - Add crews and their finishing positions.
     - Save and remove events.
+    - Persist saved events in the Ranking database text file.
     - Calculate points for each crew.
     - Combine points across multiple events.
     - Display a final leaderboard.
@@ -32,6 +33,8 @@ Points are rounded to the nearest whole number.
 
 import tkinter as tk
 from tkinter import ttk, messagebox
+import json
+from pathlib import Path
 
 
 # ========================================================
@@ -47,6 +50,8 @@ GRADE_POINTS = {
     "Grade 2 - Open Meeting": 100,
     "Grade 3 - Other": 50
 }
+
+DATABASE_FILE = Path(__file__).with_name("Ranking database")
 
 
 # ========================================================
@@ -75,7 +80,7 @@ class RankingCalculator:
         # ------------------------------------------------
 
         # Stores all events which have been saved.
-        self.events = []
+        self.events = self.load_events()
 
         # Temporarily stores crews being entered into
         # the current event before it is saved.
@@ -114,6 +119,95 @@ class RankingCalculator:
         # Build the graphical interface.
         self.create_header()
         self.create_main_layout()
+        self.refresh_saved_events()
+
+
+    def load_events(self):
+
+        """Load saved event data from the text database."""
+
+        # An empty file is the initial state before any events are saved.
+        if not DATABASE_FILE.exists() or DATABASE_FILE.stat().st_size == 0:
+            return []
+
+        with DATABASE_FILE.open("r", encoding="utf-8") as database:
+            events = json.load(database)
+
+        if not isinstance(events, list):
+            raise ValueError("The ranking database must contain a list of events.")
+
+        # Validate persisted results before they are used for scoring.
+        event_names = set()
+
+        for event in events:
+            if not isinstance(event, dict):
+                raise ValueError("Each database event must be an object.")
+
+            name = event.get("name")
+            grade = event.get("grade")
+            crews = event.get("crews")
+
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("Every database event must have a name.")
+            if name.lower() in event_names:
+                raise ValueError(f"Duplicate event name in database: {name}")
+            event_names.add(name.lower())
+
+            if not isinstance(grade, str) or grade not in GRADE_POINTS:
+                raise ValueError(f"Invalid grade in database event: {name}")
+            if not isinstance(crews, list) or not crews:
+                raise ValueError(f"Event has no valid crew results: {name}")
+
+            crew_names = set()
+            positions = []
+            for crew in crews:
+                if not isinstance(crew, dict):
+                    raise ValueError(f"Invalid crew result in event: {name}")
+
+                crew_name = crew.get("crew")
+                position = crew.get("position")
+                if not isinstance(crew_name, str) or not crew_name.strip():
+                    raise ValueError(f"Invalid crew name in event: {name}")
+                if type(position) is not int or position < 1:
+                    raise ValueError(f"Invalid finishing position in event: {name}")
+                if crew_name.lower() in crew_names:
+                    raise ValueError(f"Duplicate crew in database event: {name}")
+
+                crew_names.add(crew_name.lower())
+                positions.append(position)
+
+            if sorted(positions) != list(range(1, len(crews) + 1)):
+                raise ValueError(f"Finishing positions are invalid in event: {name}")
+
+        return events
+
+
+    def save_events(self, events):
+
+        """Write all saved events to the text database."""
+
+        # Keep the existing plain-text database human-readable as JSON.
+        with DATABASE_FILE.open("w", encoding="utf-8") as database:
+            json.dump(events, database, indent=2, ensure_ascii=False)
+
+
+    def refresh_saved_events(self):
+
+        """Refresh the saved events table from the database records."""
+
+        for item in self.event_table.get_children():
+            self.event_table.delete(item)
+
+        for event in self.events:
+            self.event_table.insert(
+                "",
+                "end",
+                values=(
+                    event["name"],
+                    event["grade"].split(" - ")[0],
+                    len(event["crews"])
+                )
+            )
 
 
     # ====================================================
@@ -821,13 +915,25 @@ class RankingCalculator:
             return
 
         # Store the event and a copy of its crew list.
-        self.events.append({
+        event = {
 
             "name": name,
             "grade": grade,
             "crews": self.current_crews.copy()
 
-        })
+        }
+
+        updated_events = self.events + [event]
+        try:
+            self.save_events(updated_events)
+        except OSError as error:
+            messagebox.showerror(
+                "Database Error",
+                f"Could not save the ranking database:\n{error}"
+            )
+            return
+
+        self.events = updated_events
 
         # Add the saved event to the events table.
         self.event_table.insert(
@@ -882,24 +988,26 @@ class RankingCalculator:
 
             return
 
-        # Remove the selected events.
-        for item in selected:
+        selected_names = {
+            self.event_table.item(item, "values")[0]
+            for item in selected
+        }
+        updated_events = [
+            event for event in self.events
+            if event["name"] not in selected_names
+        ]
 
-            name = self.event_table.item(
-                item,
-                "values"
-            )[0]
+        try:
+            self.save_events(updated_events)
+        except OSError as error:
+            messagebox.showerror(
+                "Database Error",
+                f"Could not update the ranking database:\n{error}"
+            )
+            return
 
-            # Remove the event from the data list.
-            self.events = [
-
-                event for event in self.events
-                if event["name"] != name
-
-            ]
-
-            # Remove the event from the GUI table.
-            self.event_table.delete(item)
+        self.events = updated_events
+        self.refresh_saved_events()
 
 
     # ====================================================
@@ -1133,8 +1241,16 @@ if __name__ == "__main__":
     # Create the main Tkinter window.
     root = tk.Tk()
 
-    # Create the ranking calculator.
-    app = RankingCalculator(root)
-
-    # Start the application event loop.
-    root.mainloop()
+    try:
+        # Create the ranking calculator.
+        app = RankingCalculator(root)
+    except (OSError, ValueError) as error:
+        messagebox.showerror(
+            "Database Error",
+            f"Could not load the ranking database:\n{error}",
+            parent=root
+        )
+        root.destroy()
+    else:
+        # Start the application event loop.
+        root.mainloop()
