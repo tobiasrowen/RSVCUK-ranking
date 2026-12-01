@@ -105,6 +105,32 @@ def validate_event_dates(start_date, end_date, allow_missing=False, allow_iso=Fa
     )
 
 
+def has_consecutive_positions(crews):
+
+    """Check that crews contain each position from 1 through the crew count."""
+
+    positions = {crew["position"] for crew in crews}
+    return (
+        len(positions) == len(crews)
+        and all(position in positions for position in range(1, len(crews) + 1))
+    )
+
+
+def round_fraction(numerator, denominator):
+
+    """Round a fraction to the nearest integer using Python's round semantics."""
+
+    sign = -1 if numerator < 0 else 1
+    quotient, remainder = divmod(abs(numerator), denominator)
+    doubled_remainder = remainder * 2
+    if doubled_remainder > denominator:
+        return sign * (quotient + 1)
+    if doubled_remainder < denominator:
+        return sign * quotient
+    rounded = quotient if quotient % 2 == 0 else quotient + 1
+    return sign * rounded
+
+
 def auto_insert_date_separators(event):
 
     """Insert slashes after the day and month while a date is typed."""
@@ -283,7 +309,6 @@ class RankingCalculator:
             event["end_date"] = end_date
 
             crew_names = set()
-            positions = []
             for crew in crews:
                 if not isinstance(crew, dict):
                     raise ValueError(f"Invalid crew result in event: {name}")
@@ -298,9 +323,8 @@ class RankingCalculator:
                     raise ValueError(f"Duplicate crew in database event: {name}")
 
                 crew_names.add(crew_name.lower())
-                positions.append(position)
 
-            if sorted(positions) != list(range(1, len(crews) + 1)):
+            if not has_consecutive_positions(crews):
                 raise ValueError(f"Finishing positions are invalid in event: {name}")
 
         return events
@@ -319,8 +343,7 @@ class RankingCalculator:
 
         """Refresh the saved events table from the database records."""
 
-        for item in self.event_table.get_children():
-            self.event_table.delete(item)
+        self.event_table.delete(*self.event_table.get_children())
 
         for event in self.events:
             self.event_table.insert(
@@ -999,9 +1022,7 @@ class RankingCalculator:
         """
 
         # Remove all existing rows.
-        for item in self.crew_table.get_children():
-
-            self.crew_table.delete(item)
+        self.crew_table.delete(*self.crew_table.get_children())
 
         # Sort crews by their finishing position.
         sorted_crews = sorted(
@@ -1043,20 +1064,14 @@ class RankingCalculator:
 
             return
 
-        # Remove each selected crew.
-        for item in selected:
-
-            name = self.crew_table.item(
-                item,
-                "values"
-            )[0]
-
-            self.current_crews = [
-
-                crew for crew in self.current_crews
-                if crew["crew"] != name
-
-            ]
+        removed_names = {
+            self.crew_table.item(item, "values")[0]
+            for item in selected
+        }
+        self.current_crews = [
+            crew for crew in self.current_crews
+            if crew["crew"] not in removed_names
+        ]
 
         # Update the table after removal.
         self.refresh_crews()
@@ -1117,18 +1132,10 @@ class RankingCalculator:
 
             return
 
-        # Extract all finishing positions.
-        positions = [
-
-            crew["position"]
-            for crew in self.current_crews
-
-        ]
-
         count = len(self.current_crews)
 
         # Ensure positions are consecutive and unique.
-        if sorted(positions) != list(range(1, count + 1)):
+        if not has_consecutive_positions(self.current_crews):
 
             messagebox.showerror(
                 "Error",
@@ -1297,8 +1304,7 @@ class RankingCalculator:
         draft_crews = [crew.copy() for crew in event["crews"]]
 
         def refresh_results():
-            for item in result_table.get_children():
-                result_table.delete(item)
+            result_table.delete(*result_table.get_children())
 
             for crew in sorted(draft_crews, key=lambda result: result["position"]):
                 result_table.insert(
@@ -1513,8 +1519,7 @@ class RankingCalculator:
                 )
                 return
 
-            positions = [crew["position"] for crew in draft_crews]
-            if sorted(positions) != list(range(1, len(draft_crews) + 1)):
+            if not has_consecutive_positions(draft_crews):
                 messagebox.showerror(
                     "Invalid Positions",
                     f"Positions must run from 1 to {len(draft_crews)}.",
@@ -1669,13 +1674,8 @@ class RankingCalculator:
                 # The result is rounded to the nearest
                 # whole number before being added.
 
-                points = round(
-
-                    event_points *
-                    (numcomp - position + 1)
-                    / numcomp
-
-                )
+                numerator = event_points * (numcomp - position + 1)
+                points = round_fraction(numerator, numcomp)
 
                 # Add the points to the crew's total.
                 totals[name] = (
