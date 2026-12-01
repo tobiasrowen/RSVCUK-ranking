@@ -385,7 +385,7 @@ class RankingCalculator:
         # Main application title.
         tk.Label(
             header,
-            text="RSVCUK RANKING CALCULATOR",
+            text="RS Venture Connect UK RANKING CALCULATOR",
             font=("Arial", 21, "bold"),
             fg="white",
             bg="#16365c"
