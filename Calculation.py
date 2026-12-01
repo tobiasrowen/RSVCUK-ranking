@@ -12,6 +12,7 @@ Features:
     - Add multiple sailing events.
     - Assign an event grade.
     - Add crews and their finishing positions.
+    - Record each event's start and end dates.
     - Save and remove events.
     - Persist saved events in the Ranking database text file.
     - Calculate points for each crew.
@@ -34,6 +35,7 @@ Points are rounded to the nearest whole number.
 import tkinter as tk
 from tkinter import ttk, messagebox
 import json
+from datetime import date, datetime
 from pathlib import Path
 
 
@@ -52,6 +54,113 @@ GRADE_POINTS = {
 }
 
 DATABASE_FILE = Path(__file__).with_name("Ranking database")
+
+
+def parse_event_date(value, allow_iso=False):
+
+    """Parse a date entered as DD/MM/YYYY, optionally accepting stored ISO dates."""
+
+    if not isinstance(value, str):
+        raise ValueError("Event dates must use DD/MM/YYYY format.")
+
+    try:
+        parsed_date = datetime.strptime(value, "%d/%m/%Y").date()
+        if parsed_date.strftime("%d/%m/%Y") == value:
+            return parsed_date
+    except ValueError:
+        pass
+
+    if allow_iso:
+        try:
+            parsed_date = date.fromisoformat(value)
+            if parsed_date.isoformat() == value:
+                return parsed_date
+        except ValueError:
+            pass
+
+    raise ValueError("Dates must use DD/MM/YYYY format.")
+
+
+def validate_event_dates(start_date, end_date, allow_missing=False, allow_iso=False):
+
+    """Validate event dates and return them in DD/MM/YYYY format."""
+
+    if not isinstance(start_date, str) or not isinstance(end_date, str):
+        raise ValueError("Event dates must use DD/MM/YYYY format.")
+
+    if allow_missing and not start_date and not end_date:
+        return "", ""
+
+    if not start_date or not end_date:
+        raise ValueError("Enter both a start date and an end date.")
+
+    parsed_start = parse_event_date(start_date, allow_iso)
+    parsed_end = parse_event_date(end_date, allow_iso)
+    if parsed_end < parsed_start:
+        raise ValueError("End date cannot be before start date.")
+
+    return (
+        parsed_start.strftime("%d/%m/%Y"),
+        parsed_end.strftime("%d/%m/%Y")
+    )
+
+
+def auto_insert_date_separators(event):
+
+    """Insert slashes after the day and month while a date is typed."""
+
+    entry = event.widget
+    value = entry.get()
+    cursor = entry.index(tk.INSERT)
+    digits_before_cursor = sum(
+        character.isdigit()
+        for character in value[:cursor]
+    )
+    digits = "".join(
+        character
+        for character in value
+        if character in "0123456789"
+    )[:8]
+
+    # Backspace over an auto-inserted slash should also remove the prior digit.
+    if (
+        event.keysym == "BackSpace"
+        and value == digits
+        and cursor == len(value)
+        and len(digits) in (2, 4)
+    ):
+        digits = digits[:-1]
+        digits_before_cursor = len(digits)
+
+    if len(digits) >= 4:
+        formatted = f"{digits[:2]}/{digits[2:4]}/{digits[4:]}"
+    elif len(digits) >= 2:
+        formatted = f"{digits[:2]}/{digits[2:]}"
+    else:
+        formatted = digits
+
+    if value == formatted:
+        return
+
+    entry.delete(0, tk.END)
+    entry.insert(0, formatted)
+
+    cursor_position = 0
+    digits_seen = 0
+    digits_before_cursor = min(digits_before_cursor, len(digits))
+    while cursor_position < len(formatted) and digits_seen < digits_before_cursor:
+        if formatted[cursor_position].isdigit():
+            digits_seen += 1
+        cursor_position += 1
+
+    if (
+        digits_before_cursor in (2, 4)
+        and cursor_position < len(formatted)
+        and formatted[cursor_position] == "/"
+    ):
+        cursor_position += 1
+
+    entry.icursor(cursor_position)
 
 
 # ========================================================
@@ -158,6 +267,21 @@ class RankingCalculator:
             if not isinstance(crews, list) or not crews:
                 raise ValueError(f"Event has no valid crew results: {name}")
 
+            # Older database entries may predate the event date fields.
+            try:
+                start_date, end_date = validate_event_dates(
+                    event.get("start_date", ""),
+                    event.get("end_date", ""),
+                    allow_missing=True,
+                    allow_iso=True
+                )
+            except ValueError as error:
+                raise ValueError(
+                    f"Invalid dates in database event {name}: {error}"
+                ) from error
+            event["start_date"] = start_date
+            event["end_date"] = end_date
+
             crew_names = set()
             positions = []
             for crew in crews:
@@ -205,6 +329,8 @@ class RankingCalculator:
                 values=(
                     event["name"],
                     event["grade"].split(" - ")[0],
+                    event.get("start_date") or "N/A",
+                    event.get("end_date") or "N/A",
                     len(event["crews"])
                 )
             )
@@ -417,6 +543,58 @@ class RankingCalculator:
             padx=8
         )
 
+        tk.Label(
+            event_frame,
+            text="Start Date (DD/MM/YYYY)",
+            bg="white"
+        ).grid(
+            row=2,
+            column=0,
+            sticky="w",
+            pady=5
+        )
+
+        self.event_start_date = tk.Entry(
+            event_frame,
+            font=("Arial", 11)
+        )
+        self.event_start_date.bind(
+            "<KeyRelease>",
+            auto_insert_date_separators
+        )
+        self.event_start_date.grid(
+            row=2,
+            column=1,
+            sticky="ew",
+            padx=8
+        )
+
+        tk.Label(
+            event_frame,
+            text="End Date (DD/MM/YYYY)",
+            bg="white"
+        ).grid(
+            row=3,
+            column=0,
+            sticky="w",
+            pady=5
+        )
+
+        self.event_end_date = tk.Entry(
+            event_frame,
+            font=("Arial", 11)
+        )
+        self.event_end_date.bind(
+            "<KeyRelease>",
+            auto_insert_date_separators
+        )
+        self.event_end_date.grid(
+            row=3,
+            column=1,
+            sticky="ew",
+            padx=8
+        )
+
         # Allow the input column to expand.
         event_frame.grid_columnconfigure(
             1,
@@ -605,7 +783,7 @@ class RankingCalculator:
         # Table displaying saved event information.
         self.event_table = ttk.Treeview(
             saved_frame,
-            columns=("event", "grade", "crews"),
+            columns=("event", "grade", "start_date", "end_date", "crews"),
             show="headings",
             height=8
         )
@@ -621,23 +799,43 @@ class RankingCalculator:
         )
 
         self.event_table.heading(
+            "start_date",
+            text="Start Date"
+        )
+
+        self.event_table.heading(
+            "end_date",
+            text="End Date"
+        )
+
+        self.event_table.heading(
             "crews",
             text="Crews"
         )
 
         self.event_table.column(
             "event",
-            width=150
+            width=125
         )
 
         self.event_table.column(
             "grade",
-            width=65
+            width=60
+        )
+
+        self.event_table.column(
+            "start_date",
+            width=95
+        )
+
+        self.event_table.column(
+            "end_date",
+            width=95
         )
 
         self.event_table.column(
             "crews",
-            width=55
+            width=45
         )
 
         self.event_table.pack(
@@ -875,6 +1073,7 @@ class RankingCalculator:
 
         Before saving, the application checks that:
             - An event name has been entered.
+            - A valid start date and end date have been entered.
             - At least one crew has been added.
             - The event name is not already saved.
             - Every finishing position is unique.
@@ -883,6 +1082,8 @@ class RankingCalculator:
 
         name = self.event_name.get().strip()
         grade = self.event_grade.get()
+        start_date = self.event_start_date.get().strip()
+        end_date = self.event_end_date.get().strip()
 
         # Check that an event name and crews exist.
         if not name or not self.current_crews:
@@ -892,6 +1093,15 @@ class RankingCalculator:
                 "Enter event name and add crews."
             )
 
+            return
+
+        try:
+            validate_event_dates(start_date, end_date)
+        except ValueError as error:
+            messagebox.showerror(
+                "Invalid Event Dates",
+                str(error)
+            )
             return
 
         # Prevent duplicate event names.
@@ -932,6 +1142,8 @@ class RankingCalculator:
 
             "name": name,
             "grade": grade,
+            "start_date": start_date,
+            "end_date": end_date,
             "crews": self.current_crews.copy()
 
         }
@@ -948,21 +1160,7 @@ class RankingCalculator:
 
         self.events = updated_events
 
-        # Add the saved event to the events table.
-        self.event_table.insert(
-
-            "",
-            "end",
-
-            values=(
-
-                name,
-                grade.split(" - ")[0],
-                count
-
-            )
-
-        )
+        self.refresh_saved_events()
 
         # Clear the temporary crew list.
         self.current_crews.clear()
@@ -972,6 +1170,8 @@ class RankingCalculator:
         # Reset the event input fields.
         self.event_name.delete(0, tk.END)
         self.event_grade.current(0)
+        self.event_start_date.delete(0, tk.END)
+        self.event_end_date.delete(0, tk.END)
 
         messagebox.showinfo(
             "Saved",
@@ -1018,8 +1218,8 @@ class RankingCalculator:
         editor = tk.Toplevel(self.root)
         editor.title(f"View / Edit Event: {event['name']}")
         editor.transient(self.root)
-        editor.geometry("680x560")
-        editor.minsize(550, 450)
+        editor.geometry("680x620")
+        editor.minsize(550, 500)
 
         details = tk.LabelFrame(
             editor,
@@ -1047,6 +1247,22 @@ class RankingCalculator:
         )
         grade_choice.set(event["grade"])
         grade_choice.grid(row=1, column=1, sticky="ew", padx=8, pady=4)
+
+        tk.Label(details, text="Start Date (DD/MM/YYYY)").grid(
+            row=2, column=0, sticky="w", pady=4
+        )
+        start_date_entry = tk.Entry(details)
+        start_date_entry.bind("<KeyRelease>", auto_insert_date_separators)
+        start_date_entry.grid(row=2, column=1, sticky="ew", padx=8, pady=4)
+        start_date_entry.insert(0, event.get("start_date", ""))
+
+        tk.Label(details, text="End Date (DD/MM/YYYY)").grid(
+            row=3, column=0, sticky="w", pady=4
+        )
+        end_date_entry = tk.Entry(details)
+        end_date_entry.bind("<KeyRelease>", auto_insert_date_separators)
+        end_date_entry.grid(row=3, column=1, sticky="ew", padx=8, pady=4)
+        end_date_entry.insert(0, event.get("end_date", ""))
 
         results_frame = tk.LabelFrame(
             editor,
@@ -1256,6 +1472,8 @@ class RankingCalculator:
         def save_changes():
             name = name_entry.get().strip()
             grade = grade_choice.get()
+            start_date = start_date_entry.get().strip()
+            end_date = end_date_entry.get().strip()
 
             if not name or not draft_crews:
                 messagebox.showerror(
@@ -1269,6 +1487,16 @@ class RankingCalculator:
                 messagebox.showerror(
                     "Invalid Grade",
                     "Select a valid event grade.",
+                    parent=editor
+                )
+                return
+
+            try:
+                validate_event_dates(start_date, end_date)
+            except ValueError as error:
+                messagebox.showerror(
+                    "Invalid Event Dates",
+                    str(error),
                     parent=editor
                 )
                 return
@@ -1297,6 +1525,8 @@ class RankingCalculator:
             updated_event = {
                 "name": name,
                 "grade": grade,
+                "start_date": start_date,
+                "end_date": end_date,
                 "crews": draft_crews.copy()
             }
             updated_events = [
