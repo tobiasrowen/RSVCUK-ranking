@@ -14,7 +14,7 @@ Features:
     - Add crews and their finishing positions.
     - Record each event's start and end dates.
     - Save and remove events.
-    - Persist saved events in the Ranking database text file.
+    - Persist saved events in the user's application data directory.
     - Calculate points for each crew.
     - Combine points across multiple events.
     - Display a final leaderboard.
@@ -33,8 +33,13 @@ Points are rounded to the nearest whole number.
 """
 
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import filedialog, ttk, messagebox
 import json
+import os
+import platform
+import shutil
+import sys
+import textwrap
 from datetime import date, datetime
 from pathlib import Path
 
@@ -53,7 +58,173 @@ GRADE_POINTS = {
     "Grade 3 - Other": 50
 }
 
-DATABASE_FILE = Path(__file__).with_name("Ranking database")
+APP_DATA_DIRECTORY_NAME = "RSVCUK Ranking Calculator"
+LEGACY_DATABASE_FILE = Path(__file__).with_name("Ranking database")
+
+
+def get_user_data_directory():
+
+    """Return the standard per-user data directory for the current OS."""
+
+    if platform.system() == "Windows":
+        data_home = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+        base_directory = (
+            Path(data_home)
+            if data_home
+            else Path.home() / "AppData" / "Local"
+        )
+    elif platform.system() == "Darwin":
+        base_directory = Path.home() / "Library" / "Application Support"
+    else:
+        data_home = os.environ.get("XDG_DATA_HOME")
+        base_directory = (
+            Path(data_home)
+            if data_home
+            else Path.home() / ".local" / "share"
+        )
+
+    return base_directory / APP_DATA_DIRECTORY_NAME
+
+
+DATABASE_FILE = get_user_data_directory() / "Ranking database"
+
+
+def initialize_database_file():
+
+    """Create the user data directory and migrate an existing database once."""
+
+    DATABASE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if DATABASE_FILE.exists():
+        return
+
+    legacy_files = [LEGACY_DATABASE_FILE]
+    if getattr(sys, "frozen", False):
+        legacy_files.append(Path(sys.executable).with_name("Ranking database"))
+
+    for legacy_file in legacy_files:
+        if legacy_file.is_file() and legacy_file.resolve() != DATABASE_FILE.resolve():
+            shutil.copy2(legacy_file, DATABASE_FILE)
+            return
+
+
+def build_rankings_pdf(ranking, event_count):
+
+    """Build a dependency-free PDF containing the current leaderboard."""
+
+    def pdf_text(value):
+        encoded = str(value).replace("\r", " ").replace("\n", " ").encode("cp1252")
+        escaped = bytearray(b"(")
+        for character in encoded:
+            if character in b"()\\":
+                escaped.extend(b"\\")
+                escaped.append(character)
+            elif character < 32 or character > 126:
+                escaped.extend(f"\\{character:03o}".encode("ascii"))
+            else:
+                escaped.append(character)
+        escaped.extend(b")")
+        return bytes(escaped)
+
+    prepared_rows = []
+    for rank, (crew, points) in enumerate(ranking, 1):
+        crew_lines = textwrap.wrap(
+            str(crew),
+            width=58,
+            break_long_words=True,
+            break_on_hyphens=False
+        ) or [""]
+        row_height = len(crew_lines) * 12 + 6
+        prepared_rows.append((rank, crew_lines, points, row_height))
+
+    pages = []
+    page_rows = []
+    y = 704
+    for row in prepared_rows:
+        if page_rows and y - row[3] < 60:
+            pages.append(page_rows)
+            page_rows = []
+            y = 704
+        page_rows.append(row)
+        y -= row[3]
+    pages.append(page_rows)
+
+    page_contents = []
+    for page_number, rows in enumerate(pages, 1):
+        commands = [
+            f"BT /F1 18 Tf 50 790 Td {pdf_text('RSVCUK National Rankings').decode('ascii')} Tj ET",
+            (
+                f"BT /F1 10 Tf 50 765 Td "
+                f"{pdf_text(f'Generated: {date.today().isoformat()} | Total events: {event_count}').decode('ascii')} "
+                "Tj ET"
+            ),
+            f"BT /F1 10 Tf 55 735 Td {pdf_text('Rank').decode('ascii')} Tj ET",
+            f"BT /F1 10 Tf 108 735 Td {pdf_text('Crew').decode('ascii')} Tj ET",
+            f"BT /F1 10 Tf 480 735 Td {pdf_text('Total Points').decode('ascii')} Tj ET",
+            "50 724 m 545 724 l S"
+        ]
+
+        y = 704
+        for rank, crew_lines, points, row_height in rows:
+            commands.append(
+                f"BT /F1 10 Tf 55 {y} Td {pdf_text(rank).decode('ascii')} Tj ET"
+            )
+            for line_number, crew_line in enumerate(crew_lines):
+                commands.append(
+                    f"BT /F1 10 Tf 108 {y - line_number * 12} Td "
+                    f"{pdf_text(crew_line).decode('ascii')} Tj ET"
+                )
+            commands.append(
+                f"BT /F1 10 Tf 500 {y} Td {pdf_text(points).decode('ascii')} Tj ET"
+            )
+            y -= row_height
+
+        commands.append(
+            f"BT /F1 9 Tf 50 38 Td "
+            f"{pdf_text(f'Page {page_number} of {len(pages)}').decode('ascii')} Tj ET"
+        )
+        page_contents.append("\n".join(commands).encode("ascii"))
+
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids ["
+        + b" ".join(f"{4 + 2 * index} 0 R".encode("ascii") for index in range(len(pages)))
+        + f"] /Count {len(pages)} >>".encode("ascii"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+    ]
+
+    for index, content in enumerate(page_contents):
+        page_object = 4 + 2 * index
+        content_object = page_object + 1
+        objects.extend((
+            (
+                f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
+                f"/Resources << /Font << /F1 3 0 R >> >> /Contents {content_object} 0 R >>"
+            ).encode("ascii"),
+            (
+                f"<< /Length {len(content)} >>\nstream\n".encode("ascii")
+                + content
+                + b"\nendstream"
+            )
+        ))
+
+    pdf = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = [0]
+    for object_number, body in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf.extend(f"{object_number} 0 obj\n".encode("ascii"))
+        pdf.extend(body)
+        pdf.extend(b"\nendobj\n")
+
+    xref_offset = len(pdf)
+    pdf.extend(f"xref\n0 {len(objects) + 1}\n".encode("ascii"))
+    pdf.extend(b"0000000000 65535 f \n")
+    for offset in offsets[1:]:
+        pdf.extend(f"{offset:010} 00000 n \n".encode("ascii"))
+    pdf.extend(
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+        f"startxref\n{xref_offset}\n%%EOF\n".encode("ascii")
+    )
+    return bytes(pdf)
 
 
 def parse_event_date(value, allow_iso=False):
@@ -213,6 +384,8 @@ class RankingCalculator:
         # ------------------------------------------------
         # DATA STORAGE
         # ------------------------------------------------
+
+        initialize_database_file()
 
         # Stores all events which have been saved.
         self.events = self.load_events()
@@ -1698,6 +1871,38 @@ class RankingCalculator:
         self.show_leaderboard(ranking)
 
 
+    def export_rankings_pdf(self, ranking, parent):
+
+        """Ask where to save the current leaderboard and write it as a PDF."""
+
+        output_path = filedialog.asksaveasfilename(
+            parent=parent,
+            title="Save National Rankings as PDF",
+            initialfile="RSVCUK-national-rankings.pdf",
+            defaultextension=".pdf",
+            filetypes=(("PDF files", "*.pdf"), ("All files", "*.*"))
+        )
+        if not output_path:
+            return
+
+        try:
+            pdf_data = build_rankings_pdf(ranking, len(self.events))
+            Path(output_path).write_bytes(pdf_data)
+        except (OSError, UnicodeEncodeError) as error:
+            messagebox.showerror(
+                "PDF Export Error",
+                f"Could not save the national rankings PDF:\n{error}",
+                parent=parent
+            )
+            return
+
+        messagebox.showinfo(
+            "PDF Exported",
+            f"National rankings saved to:\n{output_path}",
+            parent=parent
+        )
+
+
     # ====================================================
     # 15. DISPLAY THE LEADERBOARD
     # ====================================================
@@ -1833,6 +2038,17 @@ class RankingCalculator:
             bg="#edf1f5"
 
         ).pack(pady=10)
+
+        tk.Button(
+            window,
+            text="Export Rankings as PDF",
+            command=lambda: self.export_rankings_pdf(ranking, window),
+            bg="#16365c",
+            fg="white",
+            font=("Arial", 11, "bold"),
+            padx=12,
+            pady=8
+        ).pack(pady=(0, 15))
 
 
 # ========================================================
