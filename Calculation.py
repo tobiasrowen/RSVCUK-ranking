@@ -107,7 +107,7 @@ def initialize_database_file():
             return
 
 
-def build_rankings_pdf(ranking, event_count):
+def build_rankings_pdf(ranking, event_count, period_start, period_end):
 
     """Build a dependency-free PDF containing the current leaderboard."""
 
@@ -148,13 +148,17 @@ def build_rankings_pdf(ranking, event_count):
         y -= row[3]
     pages.append(page_rows)
 
+    period_summary = (
+        f"Generated: {date.today().isoformat()} | Events: {event_count} | "
+        f"Period: {period_start.isoformat()} to {period_end.isoformat()}"
+    )
     page_contents = []
     for page_number, rows in enumerate(pages, 1):
         commands = [
             f"BT /F1 18 Tf 50 790 Td {pdf_text('RSVCUK National Rankings').decode('ascii')} Tj ET",
             (
                 f"BT /F1 10 Tf 50 765 Td "
-                f"{pdf_text(f'Generated: {date.today().isoformat()} | Total events: {event_count}').decode('ascii')} "
+                f"{pdf_text(period_summary).decode('ascii')} "
                 "Tj ET"
             ),
             f"BT /F1 10 Tf 55 735 Td {pdf_text('Rank').decode('ascii')} Tj ET",
@@ -274,6 +278,36 @@ def validate_event_dates(start_date, end_date, allow_missing=False, allow_iso=Fa
         parsed_start.strftime("%d/%m/%Y"),
         parsed_end.strftime("%d/%m/%Y")
     )
+
+
+def two_years_before(value):
+
+    """Return the date 24 calendar months earlier, clamping leap day to February 28."""
+
+    try:
+        return value.replace(year=value.year - 2)
+    except ValueError:
+        return value.replace(year=value.year - 2, day=28)
+
+
+def events_in_last_24_months(events, as_of=None):
+
+    """Select dated events ending within the rolling 24-month period."""
+
+    period_end = as_of or date.today()
+    period_start = two_years_before(period_end)
+    recent_events = []
+
+    for event in events:
+        event_end = event.get("end_date")
+        if not event_end:
+            continue
+
+        event_end = parse_event_date(event_end, allow_iso=True)
+        if period_start <= event_end <= period_end:
+            recent_events.append(event)
+
+    return recent_events, period_start, period_end
 
 
 def has_consecutive_positions(crews):
@@ -1852,11 +1886,24 @@ class RankingCalculator:
 
             return
 
+        recent_events, period_start, period_end = events_in_last_24_months(
+            self.events
+        )
+        if not recent_events:
+            messagebox.showerror(
+                "No Recent Events",
+                (
+                    "No events ended between "
+                    f"{period_start:%d/%m/%Y} and {period_end:%d/%m/%Y}."
+                )
+            )
+            return
+
         # Dictionary to store each crew's total points.
         totals = {}
 
-        # Process every saved event.
-        for event in self.events:
+        # Process only events in the current 24-month ranking period.
+        for event in recent_events:
 
             # Number of competitors in this event.
             numcomp = len(event["crews"])
@@ -1902,10 +1949,15 @@ class RankingCalculator:
         )
 
         # Display the results in a separate window.
-        self.show_leaderboard(ranking)
+        self.show_leaderboard(
+            ranking,
+            len(recent_events),
+            period_start,
+            period_end
+        )
 
 
-    def export_rankings_pdf(self, ranking, parent):
+    def export_rankings_pdf(self, ranking, event_count, period_start, period_end, parent):
 
         """Ask where to save the current leaderboard and write it as a PDF."""
 
@@ -1920,7 +1972,12 @@ class RankingCalculator:
             return
 
         try:
-            pdf_data = build_rankings_pdf(ranking, len(self.events))
+            pdf_data = build_rankings_pdf(
+                ranking,
+                event_count,
+                period_start,
+                period_end
+            )
             Path(output_path).write_bytes(pdf_data)
         except (OSError, UnicodeEncodeError) as error:
             messagebox.showerror(
@@ -1941,7 +1998,7 @@ class RankingCalculator:
     # 15. DISPLAY THE LEADERBOARD
     # ====================================================
 
-    def show_leaderboard(self, ranking):
+    def show_leaderboard(self, ranking, event_count, period_start, period_end):
 
         """
         Creates a separate leaderboard window.
@@ -2063,11 +2120,14 @@ class RankingCalculator:
 
             )
 
-        # Display the total number of events.
+        # Show the period used to calculate the rankings.
         tk.Label(
 
             window,
-            text=f"Total events: {len(self.events)}",
+            text=(
+                f"Events in last 24 months: {event_count}\n"
+                f"End dates: {period_start:%d/%m/%Y} to {period_end:%d/%m/%Y}"
+            ),
             font=("Arial", 12, "bold"),
             bg="#edf1f5"
 
@@ -2076,7 +2136,13 @@ class RankingCalculator:
         tk.Button(
             window,
             text="Export Rankings as PDF",
-            command=lambda: self.export_rankings_pdf(ranking, window),
+            command=lambda: self.export_rankings_pdf(
+                ranking,
+                event_count,
+                period_start,
+                period_end,
+                window
+            ),
             bg="#16365c",
             fg="white",
             font=("Arial", 11, "bold"),
