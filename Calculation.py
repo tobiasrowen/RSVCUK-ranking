@@ -287,6 +287,23 @@ def has_consecutive_positions(crews):
     )
 
 
+def insert_crew_by_position(crews, crew):
+
+    """Insert a crew into a position-sorted list and return its index."""
+
+    low = 0
+    high = len(crews)
+    while low < high:
+        middle = (low + high) // 2
+        if crews[middle]["position"] <= crew["position"]:
+            low = middle + 1
+        else:
+            high = middle
+
+    crews.insert(low, crew)
+    return low
+
+
 def round_fraction(numerator, denominator):
 
     """Round a fraction to the nearest integer using Python's round semantics."""
@@ -1164,15 +1181,19 @@ class RankingCalculator:
             return
 
         # Store the crew in the temporary event list.
-        self.current_crews.append({
-
-            "crew": crew,
-            "position": position
-
-        })
-
-        # Update the crew table.
-        self.refresh_crews()
+        crew_result = {"crew": crew, "position": position}
+        insertion_index = insert_crew_by_position(
+            self.current_crews,
+            crew_result
+        )
+        self.crew_table.insert(
+            "",
+            insertion_index,
+            values=(crew, position)
+        )
+        selected = self.crew_table.selection()
+        if selected:
+            self.crew_table.selection_remove(*selected)
 
         # Clear the input boxes for the next crew.
         self.crew_name.delete(0, tk.END)
@@ -1197,14 +1218,8 @@ class RankingCalculator:
         # Remove all existing rows.
         self.crew_table.delete(*self.crew_table.get_children())
 
-        # Sort crews by their finishing position.
-        sorted_crews = sorted(
-            self.current_crews,
-            key=lambda x: x["position"]
-        )
-
         # Insert the updated crew information.
-        for crew in sorted_crews:
+        for crew in self.current_crews:
 
             self.crew_table.insert(
                 "",
@@ -1245,9 +1260,7 @@ class RankingCalculator:
             crew for crew in self.current_crews
             if crew["crew"] not in removed_names
         ]
-
-        # Update the table after removal.
-        self.refresh_crews()
+        self.crew_table.delete(*selected)
 
 
     # ====================================================
@@ -1474,12 +1487,15 @@ class RankingCalculator:
         scrollbar.grid(row=0, column=1, sticky="ns")
         result_table.configure(yscrollcommand=scrollbar.set)
 
-        draft_crews = [crew.copy() for crew in event["crews"]]
+        draft_crews = sorted(
+            (crew.copy() for crew in event["crews"]),
+            key=lambda result: result["position"]
+        )
 
         def refresh_results():
             result_table.delete(*result_table.get_children())
 
-            for crew in sorted(draft_crews, key=lambda result: result["position"]):
+            for crew in draft_crews:
                 result_table.insert(
                     "",
                     "end",
@@ -1546,8 +1562,16 @@ class RankingCalculator:
                 )
                 return
 
-            draft_crews.append({"crew": crew_name, "position": position})
-            refresh_results()
+            crew_result = {"crew": crew_name, "position": position}
+            insertion_index = insert_crew_by_position(draft_crews, crew_result)
+            result_table.insert(
+                "",
+                insertion_index,
+                values=(crew_name, position)
+            )
+            selected_items = result_table.selection()
+            if selected_items:
+                result_table.selection_remove(*selected_items)
             clear_result_inputs()
 
         def update_result():
@@ -1585,8 +1609,18 @@ class RankingCalculator:
                 )
                 return
 
+            draft_crews.remove(crew_to_update)
             crew_to_update.update({"crew": crew_name, "position": position})
-            refresh_results()
+            insertion_index = insert_crew_by_position(
+                draft_crews,
+                crew_to_update
+            )
+            result_table.delete(selected_results[0])
+            result_table.insert(
+                "",
+                insertion_index,
+                values=(crew_name, position)
+            )
             clear_result_inputs()
 
         def remove_results():
@@ -1607,7 +1641,7 @@ class RankingCalculator:
                 crew for crew in draft_crews
                 if crew["crew"] not in removed_names
             ]
-            refresh_results()
+            result_table.delete(*selected_results)
             clear_result_inputs()
 
         def load_selected_result(event):
