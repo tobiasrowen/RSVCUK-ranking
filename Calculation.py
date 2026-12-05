@@ -39,9 +39,10 @@ import os
 import platform
 import shutil
 import sys
-import textwrap
 from datetime import date, datetime
 from pathlib import Path
+
+from pdf_export import build_rankings_pdf
 
 
 # ========================================================
@@ -105,130 +106,6 @@ def initialize_database_file():
         if legacy_file.is_file() and legacy_file.resolve() != DATABASE_FILE.resolve():
             shutil.copy2(legacy_file, DATABASE_FILE)
             return
-
-
-def build_rankings_pdf(ranking, event_count, period_start, period_end):
-
-    """Build a dependency-free PDF containing the current leaderboard."""
-
-    def pdf_text(value):
-        encoded = str(value).replace("\r", " ").replace("\n", " ").encode("cp1252")
-        escaped = bytearray(b"(")
-        for character in encoded:
-            if character in b"()\\":
-                escaped.extend(b"\\")
-                escaped.append(character)
-            elif character < 32 or character > 126:
-                escaped.extend(f"\\{character:03o}".encode("ascii"))
-            else:
-                escaped.append(character)
-        escaped.extend(b")")
-        return bytes(escaped)
-
-    prepared_rows = []
-    for rank, (crew, points) in enumerate(ranking, 1):
-        crew_lines = textwrap.wrap(
-            str(crew),
-            width=58,
-            break_long_words=True,
-            break_on_hyphens=False
-        ) or [""]
-        row_height = len(crew_lines) * 12 + 6
-        prepared_rows.append((rank, crew_lines, points, row_height))
-
-    pages = []
-    page_rows = []
-    y = 704
-    for row in prepared_rows:
-        if page_rows and y - row[3] < 60:
-            pages.append(page_rows)
-            page_rows = []
-            y = 704
-        page_rows.append(row)
-        y -= row[3]
-    pages.append(page_rows)
-
-    period_summary = (
-        f"Generated: {date.today().isoformat()} | Events: {event_count} | "
-        f"Period: {period_start.isoformat()} to {period_end.isoformat()}"
-    )
-    page_contents = []
-    for page_number, rows in enumerate(pages, 1):
-        commands = [
-            f"BT /F1 18 Tf 50 790 Td {pdf_text('RSVCUK National Rankings').decode('ascii')} Tj ET",
-            (
-                f"BT /F1 10 Tf 50 765 Td "
-                f"{pdf_text(period_summary).decode('ascii')} "
-                "Tj ET"
-            ),
-            f"BT /F1 10 Tf 55 735 Td {pdf_text('Rank').decode('ascii')} Tj ET",
-            f"BT /F1 10 Tf 108 735 Td {pdf_text('Crew').decode('ascii')} Tj ET",
-            f"BT /F1 10 Tf 480 735 Td {pdf_text('Total Points').decode('ascii')} Tj ET",
-            "50 724 m 545 724 l S"
-        ]
-
-        y = 704
-        for rank, crew_lines, points, row_height in rows:
-            commands.append(
-                f"BT /F1 10 Tf 55 {y} Td {pdf_text(rank).decode('ascii')} Tj ET"
-            )
-            for line_number, crew_line in enumerate(crew_lines):
-                commands.append(
-                    f"BT /F1 10 Tf 108 {y - line_number * 12} Td "
-                    f"{pdf_text(crew_line).decode('ascii')} Tj ET"
-                )
-            commands.append(
-                f"BT /F1 10 Tf 500 {y} Td {pdf_text(points).decode('ascii')} Tj ET"
-            )
-            y -= row_height
-
-        commands.append(
-            f"BT /F1 9 Tf 50 38 Td "
-            f"{pdf_text(f'Page {page_number} of {len(pages)}').decode('ascii')} Tj ET"
-        )
-        page_contents.append("\n".join(commands).encode("ascii"))
-
-    objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids ["
-        + b" ".join(f"{4 + 2 * index} 0 R".encode("ascii") for index in range(len(pages)))
-        + f"] /Count {len(pages)} >>".encode("ascii"),
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
-    ]
-
-    for index, content in enumerate(page_contents):
-        page_object = 4 + 2 * index
-        content_object = page_object + 1
-        objects.extend((
-            (
-                f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
-                f"/Resources << /Font << /F1 3 0 R >> >> /Contents {content_object} 0 R >>"
-            ).encode("ascii"),
-            (
-                f"<< /Length {len(content)} >>\nstream\n".encode("ascii")
-                + content
-                + b"\nendstream"
-            )
-        ))
-
-    pdf = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
-    offsets = [0]
-    for object_number, body in enumerate(objects, 1):
-        offsets.append(len(pdf))
-        pdf.extend(f"{object_number} 0 obj\n".encode("ascii"))
-        pdf.extend(body)
-        pdf.extend(b"\nendobj\n")
-
-    xref_offset = len(pdf)
-    pdf.extend(f"xref\n0 {len(objects) + 1}\n".encode("ascii"))
-    pdf.extend(b"0000000000 65535 f \n")
-    for offset in offsets[1:]:
-        pdf.extend(f"{offset:010} 00000 n \n".encode("ascii"))
-    pdf.extend(
-        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
-        f"startxref\n{xref_offset}\n%%EOF\n".encode("ascii")
-    )
-    return bytes(pdf)
 
 
 def parse_event_date(value, allow_iso=False):
@@ -1901,6 +1778,7 @@ class RankingCalculator:
 
         # Dictionary to store each crew's total points.
         totals = {}
+        score_breakdowns = {}
 
         # Process only events in the current 24-month ranking period.
         for event in recent_events:
@@ -1937,6 +1815,10 @@ class RankingCalculator:
                     totals.get(name, 0) + points
 
                 )
+                score_breakdowns.setdefault(name, {})[event["name"]] = {
+                    "position": position,
+                    "points": points
+                }
 
         # Sort the leaderboard by total points.
         # Highest scoring crew appears first.
@@ -1953,11 +1835,22 @@ class RankingCalculator:
             ranking,
             len(recent_events),
             period_start,
-            period_end
+            period_end,
+            recent_events,
+            score_breakdowns
         )
 
 
-    def export_rankings_pdf(self, ranking, event_count, period_start, period_end, parent):
+    def export_rankings_pdf(
+        self,
+        ranking,
+        event_count,
+        period_start,
+        period_end,
+        recent_events,
+        score_breakdowns,
+        parent
+    ):
 
         """Ask where to save the current leaderboard and write it as a PDF."""
 
@@ -1976,7 +1869,9 @@ class RankingCalculator:
                 ranking,
                 event_count,
                 period_start,
-                period_end
+                period_end,
+                recent_events,
+                score_breakdowns
             )
             Path(output_path).write_bytes(pdf_data)
         except (OSError, UnicodeEncodeError) as error:
@@ -1998,7 +1893,15 @@ class RankingCalculator:
     # 15. DISPLAY THE LEADERBOARD
     # ====================================================
 
-    def show_leaderboard(self, ranking, event_count, period_start, period_end):
+    def show_leaderboard(
+        self,
+        ranking,
+        event_count,
+        period_start,
+        period_end,
+        recent_events,
+        score_breakdowns
+    ):
 
         """
         Creates a separate leaderboard window.
@@ -2120,6 +2023,36 @@ class RankingCalculator:
 
             )
 
+        def show_selected_breakdown():
+            selected = table.selection()
+            if not selected:
+                messagebox.showwarning(
+                    "Select Crew",
+                    "Select a crew to view its score breakdown.",
+                    parent=window
+                )
+                return
+
+            crew = table.item(selected[0], "values")[1]
+            self.show_score_breakdown(
+                crew,
+                score_breakdowns[crew],
+                recent_events,
+                dict(ranking)[crew],
+                window
+            )
+
+        tk.Button(
+            window,
+            text="View Selected Crew Breakdown",
+            command=show_selected_breakdown,
+            bg="#2471a3",
+            fg="white",
+            font=("Arial", 10, "bold"),
+            padx=10,
+            pady=6
+        ).pack(pady=(0, 8))
+
         # Show the period used to calculate the rankings.
         tk.Label(
 
@@ -2141,6 +2074,8 @@ class RankingCalculator:
                 event_count,
                 period_start,
                 period_end,
+                recent_events,
+                score_breakdowns,
                 window
             ),
             bg="#16365c",
@@ -2149,6 +2084,77 @@ class RankingCalculator:
             padx=12,
             pady=8
         ).pack(pady=(0, 15))
+
+
+    def show_score_breakdown(self, crew, breakdown, recent_events, total, parent):
+
+        """Display the selected crew's points from each event in the ranking period."""
+
+        window = tk.Toplevel(parent)
+        window.title(f"Score Breakdown: {crew}")
+        window.transient(parent)
+        window.geometry("760x480")
+        window.minsize(580, 360)
+
+        tk.Label(
+            window,
+            text=f"{crew} — {total} total points",
+            font=("Arial", 16, "bold"),
+            bg="#16365c",
+            fg="white",
+            pady=12
+        ).pack(fill="x")
+
+        table_frame = tk.Frame(window, padx=12, pady=12)
+        table_frame.pack(fill="both", expand=True)
+        table = ttk.Treeview(
+            table_frame,
+            columns=("event", "date", "grade", "position", "points"),
+            show="headings"
+        )
+        for column, heading, width in (
+            ("event", "Event", 230),
+            ("date", "End Date", 100),
+            ("grade", "Grade", 160),
+            ("position", "Place", 70),
+            ("points", "Points", 80)
+        ):
+            table.heading(column, text=heading)
+            table.column(
+                column,
+                width=width,
+                anchor="center" if column in ("date", "position", "points") else "w"
+            )
+        table.pack(side="left", fill="both", expand=True)
+
+        scrollbar = ttk.Scrollbar(
+            table_frame,
+            orient="vertical",
+            command=table.yview
+        )
+        scrollbar.pack(side="right", fill="y")
+        table.configure(yscrollcommand=scrollbar.set)
+
+        for event in recent_events:
+            result = breakdown.get(event["name"])
+            table.insert(
+                "",
+                "end",
+                values=(
+                    event["name"],
+                    event.get("end_date") or "Undated",
+                    event["grade"].split(" - ", 1)[-1],
+                    result["position"] if result else "No result",
+                    result["points"] if result else 0
+                )
+            )
+
+        tk.Label(
+            window,
+            text="Events without a crew result contribute 0 points.",
+            font=("Arial", 9),
+            bg="#edf1f5"
+        ).pack(pady=(0, 10))
 
 
 # ========================================================
