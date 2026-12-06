@@ -5,6 +5,7 @@ import os
 import platform
 import shutil
 import sys
+from copy import deepcopy
 from datetime import date, datetime
 from pathlib import Path
 
@@ -55,6 +56,7 @@ def get_user_data_directory():
 
 
 DATABASE_FILE = get_user_data_directory() / "Ranking database"
+SETTINGS_FILE = get_user_data_directory() / "settings.json"
 
 
 def initialize_database_file(database_file=DATABASE_FILE):
@@ -308,8 +310,46 @@ class RankingData:
     def __init__(self, database_file=DATABASE_FILE):
         self.database_file = database_file
         self.current_crews = []
+        self.undo_stack = []
+        self.redo_stack = []
+        self.settings_file = SETTINGS_FILE
+        self.load_settings()
         initialize_database_file(self.database_file)
         self.events = self.load_events()
+
+    def load_settings(self):
+        """Load persisted grade-point settings, retaining built-in defaults."""
+
+        if not self.settings_file.exists():
+            return
+        try:
+            with self.settings_file.open("r", encoding="utf-8") as settings:
+                saved = json.load(settings)
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(saved, dict) or not isinstance(saved.get("grade_points"), dict):
+            return
+
+        for grade, default_points in GRADE_POINTS.items():
+            points = saved["grade_points"].get(grade)
+            if type(points) is int and points >= 0:
+                GRADE_POINTS[grade] = points
+
+    def save_grade_points(self, grade_points):
+        """Validate and persist configurable grade-point values."""
+
+        if set(grade_points) != set(GRADE_POINTS):
+            raise ValueError("Grade settings are incomplete.")
+        for grade, points in grade_points.items():
+            if type(points) is not int or points < 0 or points > 100000:
+                raise ValueError(f"Points for '{grade}' must be between 0 and 100000.")
+
+        self.settings_file.parent.mkdir(parents=True, exist_ok=True)
+        temporary_file = self.settings_file.with_suffix(".tmp")
+        with temporary_file.open("w", encoding="utf-8") as settings:
+            json.dump({"grade_points": grade_points}, settings, indent=2)
+        temporary_file.replace(self.settings_file)
+        GRADE_POINTS.update(grade_points)
 
     def load_events(self):
 
@@ -353,7 +393,129 @@ class RankingData:
 
     def _commit_events(self, events):
         self.save_events(events)
+        self.undo_stack.append(deepcopy(self.events))
+        if len(self.undo_stack) > 50:
+            self.undo_stack.pop(0)
+        self.redo_stack.clear()
         self.events = events
+
+    def undo(self):
+        """Restore the most recent saved-event change."""
+
+        if not self.undo_stack:
+            return False
+        previous = self.undo_stack.pop()
+        self.redo_stack.append(deepcopy(self.events))
+        self.save_events(previous)
+        self.events = previous
+        return True
+
+    def redo(self):
+        """Reapply the most recently undone saved-event change."""
+
+        if not self.redo_stack:
+            return False
+        following = self.redo_stack.pop()
+        self.undo_stack.append(deepcopy(self.events))
+        self.save_events(following)
+        self.events = following
+        return True
+
+    def create_backup(self, output_path):
+        """Copy the active database to a user-selected backup location."""
+
+        shutil.copy2(self.database_file, output_path)
+
+    def restore_backup(self, input_path):
+        """Replace the active database with a valid backup, preserving undo history."""
+
+        source = Path(input_path)
+        if not source.is_file():
+            raise ValueError("The selected backup file does not exist.")
+
+        backup_events = []
+        with source.open("r", encoding="utf-8") as database:
+            loaded = json.load(database)
+        if not isinstance(loaded, list):
+            raise ValueError("The backup must contain a list of events.")
+
+        for event in loaded:
+            if not isinstance(event, dict) or not isinstance(event.get("crews"), list):
+                raise ValueError("The backup contains invalid event data.")
+            backup_events.append(
+                _validate_event(
+                    event,
+                    backup_events,
+                    allow_missing_dates=True
+                )
+            )
+
+        self.undo_stack.append(deepcopy(self.events))
+        self.redo_stack.clear()
+        self.save_events(backup_events)
+        self.events = backup_events
+        return len(backup_events)
+
+    def find_integrity_issues(self):
+        """Return data-quality problems found in saved events."""
+
+        issues = []
+        names = set()
+        for event in self.events:
+            name_key = event["name"].casefold()
+            if name_key in names:
+                issues.append(f"Duplicate event name: {event['name']}")
+            names.add(name_key)
+            try:
+                _validate_event(
+                    event,
+                    self.events,
+                    ignore_event=event,
+                    allow_missing_dates=True
+                )
+            except (KeyError, TypeError, ValueError) as error:
+                issues.append(f"{event['name']}: {error}")
+        if not issues:
+            issues.append("No data integrity issues found.")
+        return issues
+
+    def get_crew_profile(self, crew_name):
+        """Build event history and totals for one crew."""
+
+        history = []
+        all_events = sorted(
+            (
+                event for event in self.events
+                if any(result["crew"].casefold() == crew_name.casefold()
+                       for result in event["crews"])
+            ),
+            key=lambda event: parse_event_date(
+                event["end_date"],
+                allow_iso=True
+            ) if event.get("end_date") else date.min,
+            reverse=True
+        )
+        for event in all_events:
+            result = next(
+                result for result in event["crews"]
+                if result["crew"].casefold() == crew_name.casefold()
+            )
+            points = None
+            if event.get("end_date"):
+                points = round_fraction(
+                    GRADE_POINTS[event["grade"]] *
+                    (len(event["crews"]) - result["position"] + 1),
+                    len(event["crews"])
+                )
+            history.append({
+                "name": event["name"],
+                "date": event.get("end_date") or "Undated",
+                "grade": event["grade"],
+                "position": result["position"],
+                "competitors": len(event["crews"]),
+                "points": points
+            })
+        return history
 
     def make_crew_result(self, crew_name, position_value, crews, exclude=None):
 

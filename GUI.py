@@ -34,6 +34,8 @@ Points are rounded to the nearest whole number.
 
 import tkinter as tk
 from tkinter import filedialog, ttk, messagebox
+from datetime import date, datetime
+import json
 from pathlib import Path
 
 from pdf_export import build_rankings_pdf
@@ -153,11 +155,17 @@ class RankingCalculator:
         # Allow the main content to expand with the window.
         root.grid_columnconfigure(0, weight=1)
         root.grid_rowconfigure(1, weight=1)
+        root.grid_rowconfigure(2, weight=0)
 
         # Build the graphical interface.
         self.create_header()
         self.create_main_layout()
+        self.create_status_bar()
         self.refresh_saved_events()
+        self.root.bind("<Control-z>", lambda event: self.undo())
+        self.root.bind("<Control-Shift-Z>", lambda event: self.redo())
+        self.root.bind("<Control-f>", lambda event: self.event_search.focus_set())
+        self.root.bind("<F1>", lambda event: self.show_help())
 
     @property
     def events(self):
@@ -168,13 +176,26 @@ class RankingCalculator:
         return self.data.current_crews
 
 
-    def refresh_saved_events(self):
+    def refresh_saved_events(self, query=None):
 
         """Refresh the saved events table from the database records."""
 
         self.event_table.delete(*self.event_table.get_children())
+        if query is None and hasattr(self, "event_search"):
+            query = self.event_search.get().strip().casefold()
+        else:
+            query = (query or "").strip().casefold()
 
         for event in self.events:
+            searchable = " ".join((
+                event["name"],
+                event["grade"],
+                event.get("start_date", ""),
+                event.get("end_date", ""),
+                " ".join(crew["crew"] for crew in event["crews"])
+            )).casefold()
+            if query and query not in searchable:
+                continue
             self.event_table.insert(
                 "",
                 "end",
@@ -229,14 +250,120 @@ class RankingCalculator:
             bg="#16365c"
         ).pack()
 
-        tk.Button(
-            header,
-            text="Help",
-            command=self.show_help,
-            bg="white",
+        tools = tk.Frame(header, bg="#16365c")
+        tools.pack(side="right", padx=14, pady=4)
+        for text, command in (
+            ("Undo", self.undo),
+            ("Redo", self.redo),
+            ("Tools", self.show_tools_menu),
+            ("Help", self.show_help)
+        ):
+            tk.Button(
+                tools,
+                text=text,
+                command=command,
+                bg="white",
+                fg="#16365c",
+                padx=8
+            ).pack(side="left", padx=(0, 5))
+
+    def create_status_bar(self):
+        """Create a persistent status line with keyboard-friendly controls."""
+
+        self.status_label = tk.Label(
+            self.root,
+            text="Ready",
+            anchor="w",
+            bg="#dfe7ee",
             fg="#16365c",
-            padx=12
-        ).pack(side="right", padx=14, pady=4)
+            padx=10,
+            pady=4
+        )
+        self.status_label.grid(row=2, column=0, sticky="ew")
+
+    def set_status(self, message):
+        if hasattr(self, "status_label"):
+            self.status_label.configure(text=message)
+
+    def show_tools_menu(self):
+        """Open the feature tools menu."""
+
+        window = tk.Toplevel(self.root)
+        window.title("Ranking Tools")
+        window.transient(self.root)
+        window.configure(bg="#edf1f5")
+        window.geometry("390x520")
+        window.resizable(False, False)
+
+        tk.Label(
+            window,
+            text="Ranking Tools",
+            font=("Arial", 16, "bold"),
+            bg="#16365c",
+            fg="white",
+            pady=10
+        ).pack(fill="x")
+
+        tools = (
+            ("Event Calendar", self.show_event_calendar),
+            ("Crew Profiles", self.show_crew_profiles),
+            ("Ranking Chart", self.show_ranking_chart),
+            ("Configure Grade Points", self.show_grade_settings),
+            ("Check Data Integrity", self.show_integrity_check),
+            ("Backup Database", self.backup_database),
+            ("Restore Database", self.restore_database),
+            ("High Contrast Mode", self.toggle_high_contrast),
+        )
+        container = tk.Frame(window, bg="#edf1f5", padx=24, pady=14)
+        container.pack(fill="both", expand=True)
+        for text, command in tools:
+            tk.Button(
+                container,
+                text=text,
+                command=lambda c=command, w=window: (w.destroy(), c()),
+                bg="white",
+                fg="#16365c",
+                font=("Arial", 11),
+                pady=7
+            ).pack(fill="x", pady=4)
+
+        tk.Button(
+            window,
+            text="Close",
+            command=window.destroy
+        ).pack(pady=(0, 12))
+
+    def undo(self, event=None):
+        if self.data.undo():
+            self.refresh_saved_events()
+            self.refresh_crews()
+            self.set_status("Undid saved event change.")
+        else:
+            self.set_status("Nothing to undo.")
+        return "break"
+
+    def redo(self, event=None):
+        if self.data.redo():
+            self.refresh_saved_events()
+            self.refresh_crews()
+            self.set_status("Redid saved event change.")
+        else:
+            self.set_status("Nothing to redo.")
+        return "break"
+
+    def toggle_high_contrast(self):
+        """Toggle an improved high-contrast theme for the main window."""
+
+        if getattr(self, "_high_contrast", False):
+            self.root.configure(bg="#edf1f5")
+            self.status_label.configure(bg="#dfe7ee", fg="#16365c")
+            self._high_contrast = False
+            self.set_status("Standard contrast enabled.")
+        else:
+            self.root.configure(bg="black")
+            self.status_label.configure(bg="black", fg="white")
+            self._high_contrast = True
+            self.set_status("High contrast enabled.")
 
 
     def show_help(self):
@@ -755,6 +882,20 @@ class RankingCalculator:
             fill="both",
             expand=True,
             pady=6
+        )
+
+        search_frame = tk.Frame(saved_frame, bg="white")
+        search_frame.pack(fill="x", pady=(0, 6))
+        tk.Label(
+            search_frame,
+            text="Search:",
+            bg="white"
+        ).pack(side="left", padx=(0, 6))
+        self.event_search = tk.Entry(search_frame)
+        self.event_search.pack(side="left", fill="x", expand=True)
+        self.event_search.bind(
+            "<KeyRelease>",
+            lambda event: self.refresh_saved_events()
         )
 
         # Table displaying saved event information.
@@ -1388,6 +1529,409 @@ class RankingCalculator:
 
         refresh_results()
         editor.grab_set()
+
+    def show_event_calendar(self):
+        """Display saved events in a navigable month calendar."""
+
+        window = tk.Toplevel(self.root)
+        window.title("Event Calendar")
+        window.transient(self.root)
+        window.geometry("760x560")
+        window.minsize(600, 440)
+        window.configure(bg="#edf1f5")
+
+        state = {"year": date.today().year, "month": date.today().month}
+        title = tk.Label(
+            window,
+            font=("Arial", 16, "bold"),
+            bg="#16365c",
+            fg="white",
+            pady=10
+        )
+        title.pack(fill="x")
+        calendar_frame = tk.Frame(window, padx=12, pady=12, bg="#edf1f5")
+        calendar_frame.pack(fill="both", expand=True)
+
+        def shift_month(offset):
+            month = state["month"] + offset
+            state["year"] += (month - 1) // 12
+            state["month"] = (month - 1) % 12 + 1
+            render()
+
+        nav = tk.Frame(window, bg="#edf1f5")
+        nav.pack(fill="x")
+        tk.Button(nav, text="< Previous", command=lambda: shift_month(-1)).pack(
+            side="left", padx=12
+        )
+        tk.Button(nav, text="Next >", command=lambda: shift_month(1)).pack(
+            side="right", padx=12
+        )
+
+        def render():
+            for widget in calendar_frame.winfo_children():
+                widget.destroy()
+            title.configure(
+                text=f"Event Calendar - {date(state['year'], state['month'], 1):%B %Y}"
+            )
+            for column, heading in enumerate(("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")):
+                tk.Label(
+                    calendar_frame,
+                    text=heading,
+                    font=("Arial", 9, "bold"),
+                    bg="#dfe7ee"
+                ).grid(row=0, column=column, sticky="nsew", padx=1, pady=1)
+
+            first = date(state["year"], state["month"], 1)
+            start_column = first.weekday()
+            next_month = (
+                date(state["year"], state["month"] + 1, 1)
+                if state["month"] < 12
+                else date(state["year"] + 1, 1, 1)
+            )
+            days_in_month = (next_month - first).days
+
+            events_by_day = {}
+            for event in self.events:
+                end_date = event.get("end_date")
+                if not end_date:
+                    continue
+                try:
+                    parsed = datetime.strptime(end_date, "%d/%m/%Y").date()
+                except ValueError:
+                    continue
+                if parsed.year == state["year"] and parsed.month == state["month"]:
+                    events_by_day.setdefault(parsed.day, []).append(event["name"])
+
+            for index in range(days_in_month):
+                day = index + 1
+                row = 1 + (start_column + index) // 7
+                column = (start_column + index) % 7
+                names = events_by_day.get(day, [])
+                text = str(day)
+                if names:
+                    text += "\n" + "\n".join(names[:3])
+                label = tk.Label(
+                    calendar_frame,
+                    text=text,
+                    justify="left",
+                    anchor="nw",
+                    relief="solid",
+                    borderwidth=1,
+                    bg="#fff7c2" if names else "white",
+                    padx=4,
+                    pady=4
+                )
+                label.grid(row=row, column=column, sticky="nsew", padx=1, pady=1)
+            for column in range(7):
+                calendar_frame.grid_columnconfigure(column, weight=1)
+            for row in range(1, 7):
+                calendar_frame.grid_rowconfigure(row, weight=1)
+
+        render()
+
+    def show_crew_profiles(self):
+        """Display a summary and event history for selected crews."""
+
+        crew_names = sorted({
+            result["crew"]
+            for event in self.events
+            for result in event["crews"]
+        }, key=str.casefold)
+        if not crew_names:
+            messagebox.showwarning("No Crews", "Add event results before viewing profiles.")
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title("Crew Profiles")
+        window.transient(self.root)
+        window.geometry("760x520")
+        window.configure(bg="#edf1f5")
+
+        tk.Label(
+            window,
+            text="Crew Profiles",
+            font=("Arial", 16, "bold"),
+            bg="#16365c",
+            fg="white",
+            pady=10
+        ).pack(fill="x")
+
+        controls = tk.Frame(window, padx=12, pady=10, bg="#edf1f5")
+        controls.pack(fill="x")
+        tk.Label(controls, text="Crew:", bg="#edf1f5").pack(side="left")
+        crew_choice = ttk.Combobox(
+            controls,
+            values=crew_names,
+            state="readonly",
+            width=40
+        )
+        crew_choice.set(crew_names[0])
+        crew_choice.pack(side="left", padx=8)
+
+        table = ttk.Treeview(
+            window,
+            columns=("event", "date", "grade", "position", "competitors", "points"),
+            show="headings"
+        )
+        for column, heading, width in (
+            ("event", "Event", 220),
+            ("date", "End Date", 100),
+            ("grade", "Grade", 120),
+            ("position", "Place", 70),
+            ("competitors", "Competitors", 90),
+            ("points", "Points", 80)
+        ):
+            table.heading(column, text=heading)
+            table.column(
+                column,
+                width=width,
+                anchor="center" if column != "event" else "w"
+            )
+        table.pack(fill="both", expand=True, padx=12, pady=12)
+
+        summary = tk.Label(window, bg="#edf1f5", font=("Arial", 11, "bold"))
+        summary.pack(pady=(0, 12))
+
+        def render_profile(event=None):
+            table.delete(*table.get_children())
+            history = self.data.get_crew_profile(crew_choice.get())
+            total_points = sum(
+                row["points"] or 0
+                for row in history
+            )
+            best_place = min(
+                (row["position"] for row in history),
+                default="-"
+            )
+            for row in history:
+                table.insert("", "end", values=(
+                    row["name"],
+                    row["date"],
+                    row["grade"].split(" - ")[-1],
+                    row["position"],
+                    row["competitors"],
+                    row["points"] if row["points"] is not None else "N/A"
+                ))
+            summary.configure(
+                text=f"Events: {len(history)}   |   Career event points: {total_points}   |   Best place: {best_place}"
+            )
+
+        crew_choice.bind("<<ComboboxSelected>>", render_profile)
+        render_profile()
+
+    def show_ranking_chart(self):
+        """Draw a bar chart for the top crews in the 24-month ranking."""
+
+        if not self.events:
+            messagebox.showwarning("No Data", "Save event results before charting rankings.")
+            return
+        ranking = self.data.calculate_rankings()
+        if not ranking[2]:
+            messagebox.showwarning("No Recent Events", "No events fall in the ranking period.")
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title("Top Crew Ranking Chart")
+        window.transient(self.root)
+        window.geometry("900x520")
+        window.configure(bg="#edf1f5")
+
+        tk.Label(
+            window,
+            text="Top Crews by Total Points",
+            font=("Arial", 16, "bold"),
+            bg="#16365c",
+            fg="white",
+            pady=10
+        ).pack(fill="x")
+
+        canvas = tk.Canvas(window, bg="white", highlightthickness=0)
+        canvas.pack(fill="both", expand=True, padx=20, pady=20)
+
+        def draw_chart(event=None):
+            canvas.delete("all")
+            width = max(canvas.winfo_width(), 500)
+            height = max(canvas.winfo_height(), 300)
+            data = ranking[0][:12]
+            if not data:
+                return
+            maximum = max(points for crew, points in data) or 1
+            left = 170
+            right = 40
+            top = 30
+            bottom = 30
+            chart_width = width - left - right
+            chart_height = height - top - bottom
+            row_height = chart_height / len(data)
+
+            for index, (crew, points) in enumerate(data):
+                y = top + index * row_height + row_height * 0.18
+                bar_height = row_height * 0.64
+                bar_width = chart_width * points / maximum
+                canvas.create_text(
+                    left - 8,
+                    y + bar_height / 2,
+                    text=crew,
+                    anchor="e",
+                    font=("Arial", 9)
+                )
+                canvas.create_rectangle(
+                    left,
+                    y,
+                    left + bar_width,
+                    y + bar_height,
+                    fill="#2471a3",
+                    outline=""
+                )
+                canvas.create_text(
+                    left + bar_width + 8,
+                    y + bar_height / 2,
+                    text=str(points),
+                    anchor="w",
+                    font=("Arial", 9, "bold")
+                )
+
+        canvas.bind("<Configure>", draw_chart)
+
+    def show_grade_settings(self):
+        """Edit and persist configurable grade starting points."""
+
+        window = tk.Toplevel(self.root)
+        window.title("Grade Point Settings")
+        window.transient(self.root)
+        window.geometry("520x280")
+        window.resizable(False, False)
+
+        tk.Label(
+            window,
+            text="Configure Grade Starting Points",
+            font=("Arial", 15, "bold"),
+            bg="#16365c",
+            fg="white",
+            pady=10
+        ).pack(fill="x")
+
+        form = tk.Frame(window, padx=18, pady=16)
+        form.pack(fill="both", expand=True)
+        form.grid_columnconfigure(1, weight=1)
+        entries = {}
+        for row, (grade, points) in enumerate(GRADE_POINTS.items()):
+            tk.Label(form, text=grade).grid(row=row, column=0, sticky="w", pady=8)
+            entry = tk.Entry(form, width=12)
+            entry.grid(row=row, column=1, sticky="e", pady=8)
+            entry.insert(0, str(points))
+            entries[grade] = entry
+
+        def save_settings():
+            try:
+                values = {grade: int(entry.get().strip()) for grade, entry in entries.items()}
+                self.data.save_grade_points(values)
+            except (ValueError, OSError) as error:
+                messagebox.showerror(
+                    "Invalid Settings",
+                    str(error),
+                    parent=window
+                )
+                return
+            window.destroy()
+            messagebox.showinfo(
+                "Settings Saved",
+                "Grade starting points updated.",
+                parent=self.root
+            )
+            self.set_status("Grade point settings saved.")
+
+        tk.Button(
+            window,
+            text="Save Settings",
+            command=save_settings,
+            bg="#218838",
+            fg="white",
+            pady=6
+        ).pack(pady=(0, 14))
+
+    def show_integrity_check(self):
+        """Report database integrity problems or a clean result."""
+
+        issues = self.data.find_integrity_issues()
+        window = tk.Toplevel(self.root)
+        window.title("Data Integrity Check")
+        window.transient(self.root)
+        window.geometry("620x420")
+
+        tk.Label(
+            window,
+            text="Data Integrity Report",
+            font=("Arial", 15, "bold"),
+            bg="#16365c",
+            fg="white",
+            pady=10
+        ).pack(fill="x")
+        text = tk.Text(window, wrap="word", padx=16, pady=16)
+        text.pack(fill="both", expand=True, padx=12, pady=12)
+        for issue in issues:
+            text.insert("end", f"- {issue}\n")
+        text.configure(state="disabled")
+
+    def backup_database(self):
+        """Save a copy of the ranking database."""
+
+        output_path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Backup Ranking Database",
+            initialfile="RSVCUK-ranking-backup.json",
+            defaultextension=".json",
+            filetypes=(("JSON files", "*.json"), ("All files", "*.*"))
+        )
+        if not output_path:
+            return
+        try:
+            self.data.create_backup(output_path)
+        except OSError as error:
+            messagebox.showerror(
+                "Backup Error",
+                f"Could not create the backup:\n{error}",
+                parent=self.root
+            )
+            return
+        messagebox.showinfo(
+            "Backup Created",
+            f"Saved backup to:\n{output_path}",
+            parent=self.root
+        )
+
+    def restore_database(self):
+        """Restore a validated backup and refresh the interface."""
+
+        if not messagebox.askyesno(
+            "Restore Backup",
+            "Restore the selected backup? Current events will be replaced.",
+            parent=self.root
+        ):
+            return
+        input_path = filedialog.askopenfilename(
+            parent=self.root,
+            title="Restore Ranking Database",
+            filetypes=(("JSON files", "*.json"), ("All files", "*.*"))
+        )
+        if not input_path:
+            return
+        try:
+            count = self.data.restore_backup(input_path)
+        except (OSError, json.JSONDecodeError, ValueError) as error:
+            messagebox.showerror(
+                "Restore Error",
+                f"Could not restore the backup:\n{error}",
+                parent=self.root
+            )
+            return
+        self.refresh_saved_events()
+        self.refresh_crews()
+        messagebox.showinfo(
+            "Database Restored",
+            f"Restored {count} event(s).",
+            parent=self.root
+        )
 
 
     def remove_event(self):
