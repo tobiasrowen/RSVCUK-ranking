@@ -5,8 +5,8 @@ RSVCUK RANKING CALCULATOR
 =========================================================
 
 Purpose:
-    Calculate and display RSVCUK sailing rankings using
-    the World Sailing points formula.
+    Provide the Tkinter GUI entry point for RSVCUK sailing rankings.
+    Event data and ranking logic live in ranking_data.py.
 
 Features:
     - Add multiple sailing events.
@@ -34,247 +34,10 @@ Points are rounded to the nearest whole number.
 
 import tkinter as tk
 from tkinter import filedialog, ttk, messagebox
-import json
-import os
-import platform
-import shutil
-import sys
-from datetime import date, datetime
 from pathlib import Path
 
-from csv_io import (
-    read_events_csv,
-    read_sailwave_results_csv,
-    write_events_csv,
-    write_rankings_csv
-)
 from pdf_export import build_rankings_pdf
-
-
-# ========================================================
-# 1. EVENT GRADE SETTINGS
-# ========================================================
-
-# Each event grade has a starting points value.
-# These values can be changed here without changing
-# the rest of the program.
-
-GRADE_POINTS = {
-    "Grade 1 - Nationals": 200,
-    "Grade 2 - Open Meeting": 100,
-    "Grade 3 - Other": 50
-}
-
-APP_DATA_DIRECTORY_NAME = "RSVCUK Ranking Calculator"
-LEGACY_DATABASE_FILE = Path(__file__).with_name("Ranking database")
-
-
-def get_user_data_directory():
-
-    """Return the standard per-user data directory for the current OS."""
-
-    if platform.system() == "Windows":
-        data_home = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
-        base_directory = (
-            Path(data_home)
-            if data_home
-            else Path.home() / "AppData" / "Local"
-        )
-    elif platform.system() == "Darwin":
-        base_directory = Path.home() / "Library" / "Application Support"
-    else:
-        data_home = os.environ.get("XDG_DATA_HOME")
-        base_directory = (
-            Path(data_home)
-            if data_home
-            else Path.home() / ".local" / "share"
-        )
-
-    return base_directory / APP_DATA_DIRECTORY_NAME
-
-
-DATABASE_FILE = get_user_data_directory() / "Ranking database"
-
-
-def initialize_database_file():
-
-    """Create the user data directory and migrate an existing database once."""
-
-    DATABASE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    if DATABASE_FILE.exists():
-        return
-
-    legacy_files = [LEGACY_DATABASE_FILE]
-    if getattr(sys, "frozen", False):
-        legacy_files.append(Path(sys.executable).with_name("Ranking database"))
-
-    for legacy_file in legacy_files:
-        if legacy_file.is_file() and legacy_file.resolve() != DATABASE_FILE.resolve():
-            shutil.copy2(legacy_file, DATABASE_FILE)
-            return
-
-
-def parse_event_date(value, allow_iso=False):
-
-    """Parse a date entered as DD/MM/YYYY, optionally accepting stored ISO dates."""
-
-    if not isinstance(value, str):
-        raise ValueError("Event dates must use DD/MM/YYYY format.")
-
-    try:
-        parsed_date = datetime.strptime(value, "%d/%m/%Y").date()
-        if parsed_date.strftime("%d/%m/%Y") == value:
-            return parsed_date
-    except ValueError:
-        pass
-
-    if allow_iso:
-        try:
-            parsed_date = date.fromisoformat(value)
-            if parsed_date.isoformat() == value:
-                return parsed_date
-        except ValueError:
-            pass
-
-    raise ValueError("Dates must use DD/MM/YYYY format.")
-
-
-def validate_event_dates(start_date, end_date, allow_missing=False, allow_iso=False):
-
-    """Validate event dates and return them in DD/MM/YYYY format."""
-
-    if not isinstance(start_date, str) or not isinstance(end_date, str):
-        raise ValueError("Event dates must use DD/MM/YYYY format.")
-
-    if allow_missing and not start_date and not end_date:
-        return "", ""
-
-    if not start_date or not end_date:
-        raise ValueError("Enter both a start date and an end date.")
-
-    parsed_start = parse_event_date(start_date, allow_iso)
-    parsed_end = parse_event_date(end_date, allow_iso)
-    if parsed_end < parsed_start:
-        raise ValueError("End date cannot be before start date.")
-
-    return (
-        parsed_start.strftime("%d/%m/%Y"),
-        parsed_end.strftime("%d/%m/%Y")
-    )
-
-
-def two_years_before(value):
-
-    """Return the date 24 calendar months earlier, clamping leap day to February 28."""
-
-    try:
-        return value.replace(year=value.year - 2)
-    except ValueError:
-        return value.replace(year=value.year - 2, day=28)
-
-
-def events_in_last_24_months(events, as_of=None):
-
-    """Select dated events ending within the rolling 24-month period."""
-
-    period_end = as_of or date.today()
-    period_start = two_years_before(period_end)
-    recent_events = []
-
-    for event in events:
-        event_end = event.get("end_date")
-        if not event_end:
-            continue
-
-        event_end = parse_event_date(event_end, allow_iso=True)
-        if period_start <= event_end <= period_end:
-            recent_events.append(event)
-
-    return recent_events, period_start, period_end
-
-
-def sort_rankings_with_tiebreaker(totals, events):
-
-    """Sort equal-point crews by recent event participation and head-to-head place."""
-
-    ordered_events = sorted(
-        events,
-        key=lambda event: parse_event_date(event["end_date"], allow_iso=True),
-        reverse=True
-    )
-    event_positions = [
-        {
-            crew["crew"]: crew["position"]
-            for crew in event["crews"]
-        }
-        for event in ordered_events
-    ]
-
-    def ranking_key(entry):
-        crew, total = entry
-        event_results = tuple(
-            (0, positions[crew]) if crew in positions else (1, 0)
-            for positions in event_positions
-        )
-        return -total, event_results
-
-    ranking = sorted(totals.items(), key=ranking_key)
-    rank_positions = {}
-    previous_key = None
-    current_rank = 0
-
-    for index, entry in enumerate(ranking, 1):
-        key = ranking_key(entry)
-        if key != previous_key:
-            current_rank = index
-        rank_positions[entry[0]] = current_rank
-        previous_key = key
-
-    return ranking, rank_positions
-
-
-def has_consecutive_positions(crews):
-
-    """Check that crews contain each position from 1 through the crew count."""
-
-    positions = {crew["position"] for crew in crews}
-    return (
-        len(positions) == len(crews)
-        and all(position in positions for position in range(1, len(crews) + 1))
-    )
-
-
-def insert_crew_by_position(crews, crew):
-
-    """Insert a crew into a position-sorted list and return its index."""
-
-    low = 0
-    high = len(crews)
-    while low < high:
-        middle = (low + high) // 2
-        if crews[middle]["position"] <= crew["position"]:
-            low = middle + 1
-        else:
-            high = middle
-
-    crews.insert(low, crew)
-    return low
-
-
-def round_fraction(numerator, denominator):
-
-    """Round a fraction to the nearest integer using Python's round semantics."""
-
-    sign = -1 if numerator < 0 else 1
-    quotient, remainder = divmod(abs(numerator), denominator)
-    doubled_remainder = remainder * 2
-    if doubled_remainder > denominator:
-        return sign * (quotient + 1)
-    if doubled_remainder < denominator:
-        return sign * quotient
-    rounded = quotient if quotient % 2 == 0 else quotient + 1
-    return sign * rounded
-
+from ranking_data import GRADE_POINTS, RankingData
 
 def auto_insert_date_separators(event):
 
@@ -335,7 +98,7 @@ def auto_insert_date_separators(event):
 
 
 # ========================================================
-# 2. MAIN APPLICATION CLASS
+# MAIN APPLICATION CLASS
 # ========================================================
 
 class RankingCalculator:
@@ -359,14 +122,7 @@ class RankingCalculator:
         # DATA STORAGE
         # ------------------------------------------------
 
-        initialize_database_file()
-
-        # Stores all events which have been saved.
-        self.events = self.load_events()
-
-        # Temporarily stores crews being entered into
-        # the current event before it is saved.
-        self.current_crews = []
+        self.data = RankingData()
 
         # ------------------------------------------------
         # WINDOW SIZE
@@ -403,87 +159,13 @@ class RankingCalculator:
         self.create_main_layout()
         self.refresh_saved_events()
 
+    @property
+    def events(self):
+        return self.data.events
 
-    def load_events(self):
-
-        """Load saved event data from the text database."""
-
-        # An empty file is the initial state before any events are saved.
-        if not DATABASE_FILE.exists() or DATABASE_FILE.stat().st_size == 0:
-            return []
-
-        with DATABASE_FILE.open("r", encoding="utf-8") as database:
-            events = json.load(database)
-
-        if not isinstance(events, list):
-            raise ValueError("The ranking database must contain a list of events.")
-
-        # Validate persisted results before they are used for scoring.
-        event_names = set()
-
-        for event in events:
-            if not isinstance(event, dict):
-                raise ValueError("Each database event must be an object.")
-
-            name = event.get("name")
-            grade = event.get("grade")
-            crews = event.get("crews")
-
-            if not isinstance(name, str) or not name.strip():
-                raise ValueError("Every database event must have a name.")
-            if name.lower() in event_names:
-                raise ValueError(f"Duplicate event name in database: {name}")
-            event_names.add(name.lower())
-
-            if not isinstance(grade, str) or grade not in GRADE_POINTS:
-                raise ValueError(f"Invalid grade in database event: {name}")
-            if not isinstance(crews, list) or not crews:
-                raise ValueError(f"Event has no valid crew results: {name}")
-
-            # Older database entries may predate the event date fields.
-            try:
-                start_date, end_date = validate_event_dates(
-                    event.get("start_date", ""),
-                    event.get("end_date", ""),
-                    allow_missing=True,
-                    allow_iso=True
-                )
-            except ValueError as error:
-                raise ValueError(
-                    f"Invalid dates in database event {name}: {error}"
-                ) from error
-            event["start_date"] = start_date
-            event["end_date"] = end_date
-
-            crew_names = set()
-            for crew in crews:
-                if not isinstance(crew, dict):
-                    raise ValueError(f"Invalid crew result in event: {name}")
-
-                crew_name = crew.get("crew")
-                position = crew.get("position")
-                if not isinstance(crew_name, str) or not crew_name.strip():
-                    raise ValueError(f"Invalid crew name in event: {name}")
-                if type(position) is not int or position < 1:
-                    raise ValueError(f"Invalid finishing position in event: {name}")
-                if crew_name.lower() in crew_names:
-                    raise ValueError(f"Duplicate crew in database event: {name}")
-
-                crew_names.add(crew_name.lower())
-
-            if not has_consecutive_positions(crews):
-                raise ValueError(f"Finishing positions are invalid in event: {name}")
-
-        return events
-
-
-    def save_events(self, events):
-
-        """Write all saved events to the text database."""
-
-        # Keep the existing plain-text database human-readable as JSON.
-        with DATABASE_FILE.open("w", encoding="utf-8") as database:
-            json.dump(events, database, indent=2, ensure_ascii=False)
+    @property
+    def current_crews(self):
+        return self.data.current_crews
 
 
     def refresh_saved_events(self):
@@ -1112,59 +794,22 @@ class RankingCalculator:
         adding the crew to the current event.
         """
 
-        crew = self.crew_name.get().strip()
-        position = self.position.get().strip()
-
-        # Check that both fields have been completed.
-        if not crew or not position:
-
-            messagebox.showerror(
-                "Error",
-                "Enter crew name and position."
-            )
-
-            return
-
-        # Check that the position is a positive integer.
         try:
-
-            position = int(position)
-
-            if position < 1:
-                raise ValueError
-
-        except ValueError:
-
+            insertion_index, crew_result = self.data.add_current_crew(
+                self.crew_name.get(),
+                self.position.get()
+            )
+        except ValueError as error:
             messagebox.showerror(
                 "Error",
-                "Position must be a positive whole number."
+                str(error)
             )
-
             return
 
-        # Prevent the same crew being entered twice.
-        if any(
-            c["crew"].lower() == crew.lower()
-            for c in self.current_crews
-        ):
-
-            messagebox.showerror(
-                "Error",
-                "Crew already added."
-            )
-
-            return
-
-        # Store the crew in the temporary event list.
-        crew_result = {"crew": crew, "position": position}
-        insertion_index = insert_crew_by_position(
-            self.current_crews,
-            crew_result
-        )
         self.crew_table.insert(
             "",
             insertion_index,
-            values=(crew, position)
+            values=(crew_result["crew"], crew_result["position"])
         )
         selected = self.crew_table.selection()
         if selected:
@@ -1231,10 +876,7 @@ class RankingCalculator:
             self.crew_table.item(item, "values")[0]
             for item in selected
         }
-        self.current_crews = [
-            crew for crew in self.current_crews
-            if crew["crew"] not in removed_names
-        ]
+        self.data.remove_current_crews(removed_names)
         self.crew_table.delete(*selected)
 
 
@@ -1261,64 +903,19 @@ class RankingCalculator:
         start_date = self.event_start_date.get().strip()
         end_date = self.event_end_date.get().strip()
 
-        # Check that an event name and crews exist.
-        if not name or not self.current_crews:
-
-            messagebox.showerror(
-                "Error",
-                "Enter event name and add crews."
-            )
-
-            return
-
         try:
-            validate_event_dates(start_date, end_date)
+            self.data.save_current_event(
+                name,
+                grade,
+                start_date,
+                end_date
+            )
         except ValueError as error:
             messagebox.showerror(
-                "Invalid Event Dates",
+                "Invalid Event",
                 str(error)
             )
             return
-
-        # Prevent duplicate event names.
-        if any(
-            event["name"].lower() == name.lower()
-            for event in self.events
-        ):
-
-            messagebox.showerror(
-                "Error",
-                "Event already saved."
-            )
-
-            return
-
-        count = len(self.current_crews)
-
-        # Ensure positions are consecutive and unique.
-        if not has_consecutive_positions(self.current_crews):
-
-            messagebox.showerror(
-                "Error",
-                f"Positions must run from 1 to {count}."
-            )
-
-            return
-
-        # Store the event and a copy of its crew list.
-        event = {
-
-            "name": name,
-            "grade": grade,
-            "start_date": start_date,
-            "end_date": end_date,
-            "crews": self.current_crews.copy()
-
-        }
-
-        updated_events = self.events + [event]
-        try:
-            self.save_events(updated_events)
         except OSError as error:
             messagebox.showerror(
                 "Database Error",
@@ -1326,13 +923,7 @@ class RankingCalculator:
             )
             return
 
-        self.events = updated_events
-
         self.refresh_saved_events()
-
-        # Clear the temporary crew list.
-        self.current_crews.clear()
-
         self.refresh_crews()
 
         # Reset the event input fields.
@@ -1371,11 +962,7 @@ class RankingCalculator:
             return
 
         selected_name = self.event_table.item(selected[0], "values")[0]
-        event = next(
-            (saved_event for saved_event in self.events
-             if saved_event["name"] == selected_name),
-            None
-        )
+        event = self.data.get_event(selected_name)
         if event is None:
             messagebox.showerror(
                 "Event Not Found",
@@ -1462,10 +1049,7 @@ class RankingCalculator:
         scrollbar.grid(row=0, column=1, sticky="ns")
         result_table.configure(yscrollcommand=scrollbar.set)
 
-        draft_crews = sorted(
-            (crew.copy() for crew in event["crews"]),
-            key=lambda result: result["position"]
-        )
+        draft_crews = self.data.copy_event_crews(event)
 
         def refresh_results():
             result_table.delete(*result_table.get_children())
@@ -1493,56 +1077,32 @@ class RankingCalculator:
         position_entry.grid(row=1, column=1, padx=8, pady=4)
 
         def read_result_inputs():
-            crew_name = crew_entry.get().strip()
-            if not crew_name:
-                messagebox.showerror(
-                    "Invalid Result",
-                    "Enter a crew name.",
-                    parent=editor
-                )
-                return None
-
-            try:
-                position = int(position_entry.get().strip())
-                if position < 1:
-                    raise ValueError
-            except ValueError:
-                messagebox.showerror(
-                    "Invalid Result",
-                    "Position must be a positive whole number.",
-                    parent=editor
-                )
-                return None
-
-            return crew_name, position
+            return crew_entry.get(), position_entry.get()
 
         def clear_result_inputs():
             crew_entry.delete(0, tk.END)
             position_entry.delete(0, tk.END)
 
         def add_result():
-            result = read_result_inputs()
-            if result is None:
-                return
-
-            crew_name, position = result
-            if any(
-                crew["crew"].lower() == crew_name.lower()
-                for crew in draft_crews
-            ):
+            crew_name, position = read_result_inputs()
+            try:
+                insertion_index, crew_result = self.data.add_crew_result(
+                    draft_crews,
+                    crew_name,
+                    position
+                )
+            except ValueError as error:
                 messagebox.showerror(
-                    "Duplicate Crew",
-                    "That crew is already in this event.",
+                    "Invalid Result",
+                    str(error),
                     parent=editor
                 )
                 return
 
-            crew_result = {"crew": crew_name, "position": position}
-            insertion_index = insert_crew_by_position(draft_crews, crew_result)
             result_table.insert(
                 "",
                 insertion_index,
-                values=(crew_name, position)
+                values=(crew_result["crew"], crew_result["position"])
             )
             selected_items = result_table.selection()
             if selected_items:
@@ -1559,10 +1119,6 @@ class RankingCalculator:
                 )
                 return
 
-            result = read_result_inputs()
-            if result is None:
-                return
-
             previous_name = result_table.item(
                 selected_results[0], "values"
             )[0]
@@ -1570,31 +1126,28 @@ class RankingCalculator:
                 crew for crew in draft_crews
                 if crew["crew"] == previous_name
             )
-            crew_name, position = result
+            crew_name, position = read_result_inputs()
 
-            if any(
-                crew is not crew_to_update
-                and crew["crew"].lower() == crew_name.lower()
-                for crew in draft_crews
-            ):
+            try:
+                insertion_index, crew_to_update = self.data.update_crew_result(
+                    draft_crews,
+                    crew_to_update,
+                    crew_name,
+                    position
+                )
+            except ValueError as error:
                 messagebox.showerror(
-                    "Duplicate Crew",
-                    "That crew is already in this event.",
+                    "Invalid Result",
+                    str(error),
                     parent=editor
                 )
                 return
 
-            draft_crews.remove(crew_to_update)
-            crew_to_update.update({"crew": crew_name, "position": position})
-            insertion_index = insert_crew_by_position(
-                draft_crews,
-                crew_to_update
-            )
             result_table.delete(selected_results[0])
             result_table.insert(
                 "",
                 insertion_index,
-                values=(crew_name, position)
+                values=(crew_to_update["crew"], crew_to_update["position"])
             )
             clear_result_inputs()
 
@@ -1612,10 +1165,7 @@ class RankingCalculator:
                 result_table.item(item, "values")[0]
                 for item in selected_results
             }
-            draft_crews[:] = [
-                crew for crew in draft_crews
-                if crew["crew"] not in removed_names
-            ]
+            self.data.remove_crew_results(draft_crews, removed_names)
             result_table.delete(*selected_results)
             clear_result_inputs()
 
@@ -1663,66 +1213,22 @@ class RankingCalculator:
             start_date = start_date_entry.get().strip()
             end_date = end_date_entry.get().strip()
 
-            if not name or not draft_crews:
-                messagebox.showerror(
-                    "Invalid Event",
-                    "Enter an event name and add at least one crew result.",
-                    parent=editor
-                )
-                return
-
-            if grade not in GRADE_POINTS:
-                messagebox.showerror(
-                    "Invalid Grade",
-                    "Select a valid event grade.",
-                    parent=editor
-                )
-                return
-
             try:
-                validate_event_dates(start_date, end_date)
+                self.data.save_event_changes(
+                    event,
+                    name,
+                    grade,
+                    start_date,
+                    end_date,
+                    draft_crews
+                )
             except ValueError as error:
                 messagebox.showerror(
-                    "Invalid Event Dates",
+                    "Invalid Event",
                     str(error),
                     parent=editor
                 )
                 return
-
-            if any(
-                saved_event is not event
-                and saved_event["name"].lower() == name.lower()
-                for saved_event in self.events
-            ):
-                messagebox.showerror(
-                    "Duplicate Event",
-                    "An event with that name is already saved.",
-                    parent=editor
-                )
-                return
-
-            if not has_consecutive_positions(draft_crews):
-                messagebox.showerror(
-                    "Invalid Positions",
-                    f"Positions must run from 1 to {len(draft_crews)}.",
-                    parent=editor
-                )
-                return
-
-            updated_event = {
-                "name": name,
-                "grade": grade,
-                "start_date": start_date,
-                "end_date": end_date,
-                "crews": draft_crews.copy()
-            }
-            updated_events = [
-                updated_event if saved_event is event else saved_event
-                for saved_event in self.events
-            ]
-
-            try:
-                self.save_events(updated_events)
             except OSError as error:
                 messagebox.showerror(
                     "Database Error",
@@ -1731,7 +1237,6 @@ class RankingCalculator:
                 )
                 return
 
-            self.events = updated_events
             self.refresh_saved_events()
             editor.destroy()
             messagebox.showinfo(
@@ -1782,13 +1287,8 @@ class RankingCalculator:
             self.event_table.item(item, "values")[0]
             for item in selected
         }
-        updated_events = [
-            event for event in self.events
-            if event["name"] not in selected_names
-        ]
-
         try:
-            self.save_events(updated_events)
+            self.data.remove_events(selected_names)
         except OSError as error:
             messagebox.showerror(
                 "Database Error",
@@ -1796,60 +1296,6 @@ class RankingCalculator:
             )
             return
 
-        self.events = updated_events
-        self.refresh_saved_events()
-
-
-    def save_imported_events(self, imported_events):
-
-        """Validate and persist imported events as one all-or-nothing update."""
-
-        existing_names = {event["name"].casefold() for event in self.events}
-        imported_names = set()
-
-        for event in imported_events:
-            name = event["name"]
-            if not isinstance(name, str) or not name.strip():
-                raise ValueError("Imported events must have a name.")
-            name = name.strip()
-            event["name"] = name
-            if name.casefold() in existing_names or name.casefold() in imported_names:
-                raise ValueError(f"Event '{name}' is already saved or duplicated in the import.")
-            imported_names.add(name.casefold())
-
-            if event["grade"] not in GRADE_POINTS:
-                raise ValueError(
-                    f"Event '{name}' has an invalid grade: {event['grade']}."
-                )
-
-            try:
-                event["start_date"], event["end_date"] = validate_event_dates(
-                    event["start_date"],
-                    event["end_date"],
-                    allow_missing=True,
-                    allow_iso=True
-                )
-            except ValueError as error:
-                raise ValueError(f"Event '{name}' has invalid dates: {error}") from error
-
-            crew_names = set()
-            for crew in event["crews"]:
-                crew_name = crew["crew"]
-                if not crew_name.strip():
-                    raise ValueError(f"Event '{name}' contains a blank crew name.")
-                if crew_name.casefold() in crew_names:
-                    raise ValueError(f"Event '{name}' contains duplicate crew names.")
-                crew_names.add(crew_name.casefold())
-
-            if not has_consecutive_positions(event["crews"]):
-                raise ValueError(
-                    f"Event '{name}' finishing positions must run from 1 to "
-                    f"{len(event['crews'])} with no duplicates."
-                )
-
-        updated_events = self.events + imported_events
-        self.save_events(updated_events)
-        self.events = updated_events
         self.refresh_saved_events()
 
 
@@ -1866,8 +1312,7 @@ class RankingCalculator:
             return
 
         try:
-            imported_events = read_events_csv(input_path)
-            self.save_imported_events(imported_events)
+            imported_count = self.data.import_events_csv(input_path)
         except (OSError, ValueError) as error:
             messagebox.showerror(
                 "CSV Import Error",
@@ -1876,9 +1321,10 @@ class RankingCalculator:
             )
             return
 
+        self.refresh_saved_events()
         messagebox.showinfo(
             "CSV Import Complete",
-            f"Imported {len(imported_events)} event(s).",
+            f"Imported {imported_count} event(s).",
             parent=self.root
         )
 
@@ -1896,7 +1342,7 @@ class RankingCalculator:
             return
 
         try:
-            crews = read_sailwave_results_csv(input_path)
+            crews = self.data.read_sailwave_results(input_path)
         except (OSError, ValueError) as error:
             messagebox.showerror(
                 "Sailwave CSV Import Error",
@@ -1962,23 +1408,14 @@ class RankingCalculator:
             start_date = start_date_entry.get().strip()
             end_date = end_date_entry.get().strip()
 
-            if not name or not grade:
-                messagebox.showerror(
-                    "Missing Event Details",
-                    "Enter an event name and select its grade.",
-                    parent=editor
-                )
-                return
-
-            event = {
-                "name": name,
-                "grade": grade,
-                "start_date": start_date,
-                "end_date": end_date,
-                "crews": crews
-            }
             try:
-                self.save_imported_events([event])
+                self.data.save_imported_event(
+                    name,
+                    grade,
+                    start_date,
+                    end_date,
+                    crews
+                )
             except (OSError, ValueError) as error:
                 messagebox.showerror(
                     "Sailwave Import Error",
@@ -1987,6 +1424,7 @@ class RankingCalculator:
                 )
                 return
 
+            self.refresh_saved_events()
             editor.destroy()
             messagebox.showinfo(
                 "Sailwave Import Complete",
@@ -2036,7 +1474,7 @@ class RankingCalculator:
             return
 
         try:
-            write_events_csv(output_path, self.events)
+            self.data.export_events_csv(output_path)
         except OSError as error:
             messagebox.showerror(
                 "CSV Export Error",
@@ -2079,9 +1517,14 @@ class RankingCalculator:
 
             return
 
-        recent_events, period_start, period_end = events_in_last_24_months(
-            self.events
-        )
+        (
+            ranking,
+            rank_positions,
+            recent_events,
+            period_start,
+            period_end,
+            score_breakdowns
+        ) = self.data.calculate_rankings()
         if not recent_events:
             messagebox.showerror(
                 "No Recent Events",
@@ -2091,55 +1534,6 @@ class RankingCalculator:
                 )
             )
             return
-
-        # Dictionary to store each crew's total points.
-        totals = {}
-        score_breakdowns = {}
-
-        # Process only events in the current 24-month ranking period.
-        for event in recent_events:
-
-            # Number of competitors in this event.
-            numcomp = len(event["crews"])
-
-            # Starting points for this event's grade.
-            event_points = GRADE_POINTS[event["grade"]]
-
-            # Calculate points for every crew.
-            for crew in event["crews"]:
-
-                name = crew["crew"]
-                position = crew["position"]
-
-                # ----------------------------------------
-                # WORLD SAILING POINTS FORMULA
-                # ----------------------------------------
-
-                # E = Event grade points.
-                # N = Number of competitors.
-                # P = Finishing position.
-                #
-                # The result is rounded to the nearest
-                # whole number before being added.
-
-                numerator = event_points * (numcomp - position + 1)
-                points = round_fraction(numerator, numcomp)
-
-                # Add the points to the crew's total.
-                totals[name] = (
-
-                    totals.get(name, 0) + points
-
-                )
-                score_breakdowns.setdefault(name, {})[event["name"]] = {
-                    "position": position,
-                    "points": points
-                }
-
-        ranking, rank_positions = sort_rankings_with_tiebreaker(
-            totals,
-            recent_events
-        )
 
         # Display the results in a separate window.
         self.show_leaderboard(
@@ -2225,7 +1619,7 @@ class RankingCalculator:
             return
 
         try:
-            write_rankings_csv(
+            self.data.export_rankings_csv(
                 output_path,
                 ranking,
                 recent_events,
