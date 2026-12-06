@@ -42,6 +42,12 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
+from csv_io import (
+    read_events_csv,
+    read_sailwave_results_csv,
+    write_events_csv,
+    write_rankings_csv
+)
 from pdf_export import build_rankings_pdf
 
 
@@ -992,6 +998,24 @@ class RankingCalculator:
             pady=5
         )
 
+        tk.Button(
+            parent,
+            text="Import Event Results from CSV",
+            command=self.import_events_csv
+        ).pack(fill="x", pady=5)
+
+        tk.Button(
+            parent,
+            text="Import Sailwave Results CSV",
+            command=self.import_sailwave_results_csv
+        ).pack(fill="x", pady=5)
+
+        tk.Button(
+            parent,
+            text="Export Saved Event Results as CSV",
+            command=self.export_events_csv
+        ).pack(fill="x", pady=5)
+
 
     # ====================================================
     # 8. RANKING CONTROLS
@@ -1736,6 +1760,258 @@ class RankingCalculator:
         self.refresh_saved_events()
 
 
+    def save_imported_events(self, imported_events):
+
+        """Validate and persist imported events as one all-or-nothing update."""
+
+        existing_names = {event["name"].casefold() for event in self.events}
+        imported_names = set()
+
+        for event in imported_events:
+            name = event["name"]
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("Imported events must have a name.")
+            name = name.strip()
+            event["name"] = name
+            if name.casefold() in existing_names or name.casefold() in imported_names:
+                raise ValueError(f"Event '{name}' is already saved or duplicated in the import.")
+            imported_names.add(name.casefold())
+
+            if event["grade"] not in GRADE_POINTS:
+                raise ValueError(
+                    f"Event '{name}' has an invalid grade: {event['grade']}."
+                )
+
+            try:
+                event["start_date"], event["end_date"] = validate_event_dates(
+                    event["start_date"],
+                    event["end_date"],
+                    allow_missing=True,
+                    allow_iso=True
+                )
+            except ValueError as error:
+                raise ValueError(f"Event '{name}' has invalid dates: {error}") from error
+
+            crew_names = set()
+            for crew in event["crews"]:
+                crew_name = crew["crew"]
+                if not crew_name.strip():
+                    raise ValueError(f"Event '{name}' contains a blank crew name.")
+                if crew_name.casefold() in crew_names:
+                    raise ValueError(f"Event '{name}' contains duplicate crew names.")
+                crew_names.add(crew_name.casefold())
+
+            if not has_consecutive_positions(event["crews"]):
+                raise ValueError(
+                    f"Event '{name}' finishing positions must run from 1 to "
+                    f"{len(event['crews'])} with no duplicates."
+                )
+
+        updated_events = self.events + imported_events
+        self.save_events(updated_events)
+        self.events = updated_events
+        self.refresh_saved_events()
+
+
+    def import_events_csv(self):
+
+        """Validate and import all events from a one-row-per-crew CSV file."""
+
+        input_path = filedialog.askopenfilename(
+            parent=self.root,
+            title="Import Event Results from CSV",
+            filetypes=(("CSV files", "*.csv"), ("All files", "*.*"))
+        )
+        if not input_path:
+            return
+
+        try:
+            imported_events = read_events_csv(input_path)
+            self.save_imported_events(imported_events)
+        except (OSError, ValueError) as error:
+            messagebox.showerror(
+                "CSV Import Error",
+                f"Could not import event results:\n{error}",
+                parent=self.root
+            )
+            return
+
+        messagebox.showinfo(
+            "CSV Import Complete",
+            f"Imported {len(imported_events)} event(s).",
+            parent=self.root
+        )
+
+
+    def import_sailwave_results_csv(self):
+
+        """Import final Sailwave series standings and request missing event details."""
+
+        input_path = filedialog.askopenfilename(
+            parent=self.root,
+            title="Import Sailwave Series Results",
+            filetypes=(("CSV files", "*.csv"), ("All files", "*.*"))
+        )
+        if not input_path:
+            return
+
+        try:
+            crews = read_sailwave_results_csv(input_path)
+        except (OSError, ValueError) as error:
+            messagebox.showerror(
+                "Sailwave CSV Import Error",
+                f"Could not read the Sailwave results:\n{error}",
+                parent=self.root
+            )
+            return
+
+        self.show_sailwave_event_details(
+            crews,
+            Path(input_path).stem
+        )
+
+
+    def show_sailwave_event_details(self, crews, suggested_name):
+
+        """Collect event metadata missing from Sailwave's results standings."""
+
+        editor = tk.Toplevel(self.root)
+        editor.title("Import Sailwave Results")
+        editor.transient(self.root)
+        editor.resizable(False, False)
+
+        form = tk.Frame(editor, padx=16, pady=14)
+        form.pack(fill="both", expand=True)
+        tk.Label(
+            form,
+            text="Enter this event's details to import its final standings.",
+            anchor="w"
+        ).grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 10))
+
+        tk.Label(form, text="Event name").grid(row=1, column=0, sticky="w", pady=4)
+        name_entry = tk.Entry(form, width=38)
+        name_entry.grid(row=1, column=1, sticky="ew", pady=4)
+        name_entry.insert(0, suggested_name)
+
+        tk.Label(form, text="Event grade").grid(row=2, column=0, sticky="w", pady=4)
+        grade_choice = ttk.Combobox(
+            form,
+            values=list(GRADE_POINTS),
+            state="readonly",
+            width=35
+        )
+        grade_choice.grid(row=2, column=1, sticky="ew", pady=4)
+
+        tk.Label(form, text="Start date (DD/MM/YYYY)").grid(
+            row=3, column=0, sticky="w", pady=4
+        )
+        start_date_entry = tk.Entry(form)
+        start_date_entry.grid(row=3, column=1, sticky="ew", pady=4)
+        start_date_entry.bind("<KeyRelease>", auto_insert_date_separators)
+
+        tk.Label(form, text="End date (DD/MM/YYYY)").grid(
+            row=4, column=0, sticky="w", pady=4
+        )
+        end_date_entry = tk.Entry(form)
+        end_date_entry.grid(row=4, column=1, sticky="ew", pady=4)
+        end_date_entry.bind("<KeyRelease>", auto_insert_date_separators)
+
+        def save_results():
+            name = name_entry.get().strip()
+            grade = grade_choice.get()
+            start_date = start_date_entry.get().strip()
+            end_date = end_date_entry.get().strip()
+
+            if not name or not grade:
+                messagebox.showerror(
+                    "Missing Event Details",
+                    "Enter an event name and select its grade.",
+                    parent=editor
+                )
+                return
+
+            event = {
+                "name": name,
+                "grade": grade,
+                "start_date": start_date,
+                "end_date": end_date,
+                "crews": crews
+            }
+            try:
+                self.save_imported_events([event])
+            except (OSError, ValueError) as error:
+                messagebox.showerror(
+                    "Sailwave Import Error",
+                    f"Could not save the Sailwave results:\n{error}",
+                    parent=editor
+                )
+                return
+
+            editor.destroy()
+            messagebox.showinfo(
+                "Sailwave Import Complete",
+                f"Imported {len(crews)} crew results for '{name}'.",
+                parent=self.root
+            )
+
+        actions = tk.Frame(form)
+        actions.grid(row=5, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        tk.Button(
+            actions,
+            text="Import Results",
+            command=save_results,
+            bg="#218838",
+            fg="white"
+        ).pack(side="right", padx=(6, 0))
+        tk.Button(
+            actions,
+            text="Cancel",
+            command=editor.destroy
+        ).pack(side="right")
+
+        name_entry.focus_set()
+        editor.grab_set()
+
+
+    def export_events_csv(self):
+
+        """Export all saved events and crew results to CSV."""
+
+        if not self.events:
+            messagebox.showwarning(
+                "No Events",
+                "There are no saved event results to export.",
+                parent=self.root
+            )
+            return
+
+        output_path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Export Saved Event Results as CSV",
+            initialfile="RSVCUK-event-results.csv",
+            defaultextension=".csv",
+            filetypes=(("CSV files", "*.csv"), ("All files", "*.*"))
+        )
+        if not output_path:
+            return
+
+        try:
+            write_events_csv(output_path, self.events)
+        except OSError as error:
+            messagebox.showerror(
+                "CSV Export Error",
+                f"Could not export event results:\n{error}",
+                parent=self.root
+            )
+            return
+
+        messagebox.showinfo(
+            "CSV Export Complete",
+            f"Saved event results to:\n{output_path}",
+            parent=self.root
+        )
+
+
     # ====================================================
     # 14. CALCULATE RANKINGS
     # ====================================================
@@ -1885,6 +2161,42 @@ class RankingCalculator:
         messagebox.showinfo(
             "PDF Exported",
             f"National rankings saved to:\n{output_path}",
+            parent=parent
+        )
+
+
+    def export_rankings_csv(self, ranking, recent_events, score_breakdowns, parent):
+
+        """Export the current rankings and event-by-event points as CSV."""
+
+        output_path = filedialog.asksaveasfilename(
+            parent=parent,
+            title="Export National Rankings as CSV",
+            initialfile="RSVCUK-national-rankings.csv",
+            defaultextension=".csv",
+            filetypes=(("CSV files", "*.csv"), ("All files", "*.*"))
+        )
+        if not output_path:
+            return
+
+        try:
+            write_rankings_csv(
+                output_path,
+                ranking,
+                recent_events,
+                score_breakdowns
+            )
+        except OSError as error:
+            messagebox.showerror(
+                "CSV Export Error",
+                f"Could not export the national rankings:\n{error}",
+                parent=parent
+            )
+            return
+
+        messagebox.showinfo(
+            "CSV Export Complete",
+            f"Saved national rankings to:\n{output_path}",
             parent=parent
         )
 
@@ -2079,6 +2391,22 @@ class RankingCalculator:
                 window
             ),
             bg="#16365c",
+            fg="white",
+            font=("Arial", 11, "bold"),
+            padx=12,
+            pady=8
+        ).pack(pady=(0, 15))
+
+        tk.Button(
+            window,
+            text="Export Rankings as CSV",
+            command=lambda: self.export_rankings_csv(
+                ranking,
+                recent_events,
+                score_breakdowns,
+                window
+            ),
+            bg="#2471a3",
             fg="white",
             font=("Arial", 11, "bold"),
             padx=12,
