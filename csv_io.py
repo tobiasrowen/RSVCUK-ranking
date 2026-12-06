@@ -297,7 +297,13 @@ def write_events_csv(path, events):
                 })
 
 
-def write_rankings_csv(path, ranking, recent_events, score_breakdowns):
+def write_rankings_csv(
+    path,
+    ranking,
+    recent_events,
+    score_breakdowns,
+    rank_positions=None
+):
     """Write current rankings and per-event points in a spreadsheet-friendly table."""
 
     event_fields = [
@@ -311,9 +317,13 @@ def write_rankings_csv(path, ranking, recent_events, score_breakdowns):
             field: _spreadsheet_safe(field)
             for field in fields
         })
-        for rank, (crew, total) in enumerate(ranking, 1):
+        for index, (crew, total) in enumerate(ranking, 1):
             row = {
-                "rank": rank,
+                "rank": (
+                    rank_positions.get(crew, index)
+                    if rank_positions is not None
+                    else index
+                ),
                 "crew": _spreadsheet_safe(crew),
                 "total_points": total
             }

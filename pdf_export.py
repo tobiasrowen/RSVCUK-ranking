@@ -10,7 +10,8 @@ def build_rankings_pdf(
     period_start,
     period_end,
     recent_events,
-    score_breakdowns
+    score_breakdowns,
+    rank_positions=None
 ):
     """Build a PDF containing the leaderboard and per-event score breakdowns."""
 
@@ -29,7 +30,12 @@ def build_rankings_pdf(
         return bytes(escaped)
 
     prepared_rows = []
-    for rank, (crew, points) in enumerate(ranking, 1):
+    for index, (crew, points) in enumerate(ranking, 1):
+        rank = (
+            rank_positions.get(crew, index)
+            if rank_positions is not None
+            else index
+        )
         crew_lines = textwrap.wrap(
             str(crew),
             width=58,

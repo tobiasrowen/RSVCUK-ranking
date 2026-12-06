@@ -193,6 +193,46 @@ def events_in_last_24_months(events, as_of=None):
     return recent_events, period_start, period_end
 
 
+def sort_rankings_with_tiebreaker(totals, events):
+
+    """Sort equal-point crews by recent event participation and head-to-head place."""
+
+    ordered_events = sorted(
+        events,
+        key=lambda event: parse_event_date(event["end_date"], allow_iso=True),
+        reverse=True
+    )
+    event_positions = [
+        {
+            crew["crew"]: crew["position"]
+            for crew in event["crews"]
+        }
+        for event in ordered_events
+    ]
+
+    def ranking_key(entry):
+        crew, total = entry
+        event_results = tuple(
+            (0, positions[crew]) if crew in positions else (1, 0)
+            for positions in event_positions
+        )
+        return -total, event_results
+
+    ranking = sorted(totals.items(), key=ranking_key)
+    rank_positions = {}
+    previous_key = None
+    current_rank = 0
+
+    for index, entry in enumerate(ranking, 1):
+        key = ranking_key(entry)
+        if key != previous_key:
+            current_rank = index
+        rank_positions[entry[0]] = current_rank
+        previous_key = key
+
+    return ranking, rank_positions
+
+
 def has_consecutive_positions(crews):
 
     """Check that crews contain each position from 1 through the crew count."""
@@ -2096,14 +2136,9 @@ class RankingCalculator:
                     "points": points
                 }
 
-        # Sort the leaderboard by total points.
-        # Highest scoring crew appears first.
-        ranking = sorted(
-
-            totals.items(),
-            key=lambda x: x[1],
-            reverse=True
-
+        ranking, rank_positions = sort_rankings_with_tiebreaker(
+            totals,
+            recent_events
         )
 
         # Display the results in a separate window.
@@ -2113,7 +2148,8 @@ class RankingCalculator:
             period_start,
             period_end,
             recent_events,
-            score_breakdowns
+            score_breakdowns,
+            rank_positions
         )
 
 
@@ -2125,7 +2161,8 @@ class RankingCalculator:
         period_end,
         recent_events,
         score_breakdowns,
-        parent
+        parent,
+        rank_positions=None
     ):
 
         """Ask where to save the current leaderboard and write it as a PDF."""
@@ -2147,7 +2184,8 @@ class RankingCalculator:
                 period_start,
                 period_end,
                 recent_events,
-                score_breakdowns
+                score_breakdowns,
+                rank_positions
             )
             Path(output_path).write_bytes(pdf_data)
         except (OSError, UnicodeEncodeError) as error:
@@ -2165,7 +2203,14 @@ class RankingCalculator:
         )
 
 
-    def export_rankings_csv(self, ranking, recent_events, score_breakdowns, parent):
+    def export_rankings_csv(
+        self,
+        ranking,
+        recent_events,
+        score_breakdowns,
+        parent,
+        rank_positions=None
+    ):
 
         """Export the current rankings and event-by-event points as CSV."""
 
@@ -2184,7 +2229,8 @@ class RankingCalculator:
                 output_path,
                 ranking,
                 recent_events,
-                score_breakdowns
+                score_breakdowns,
+                rank_positions
             )
         except OSError as error:
             messagebox.showerror(
@@ -2212,7 +2258,8 @@ class RankingCalculator:
         period_start,
         period_end,
         recent_events,
-        score_breakdowns
+        score_breakdowns,
+        rank_positions
     ):
 
         """
@@ -2315,10 +2362,7 @@ class RankingCalculator:
         )
 
         # Insert each crew into the leaderboard.
-        for rank, (crew, points) in enumerate(
-            ranking,
-            1
-        ):
+        for crew, points in ranking:
 
             table.insert(
 
@@ -2327,7 +2371,7 @@ class RankingCalculator:
 
                 values=(
 
-                    rank,
+                    rank_positions[crew],
                     crew,
                     points
 
@@ -2371,7 +2415,8 @@ class RankingCalculator:
             window,
             text=(
                 f"Events in last 24 months: {event_count}\n"
-                f"End dates: {period_start:%d/%m/%Y} to {period_end:%d/%m/%Y}"
+                f"End dates: {period_start:%d/%m/%Y} to {period_end:%d/%m/%Y}\n"
+                "Equal points: latest event first, then finishing place"
             ),
             font=("Arial", 12, "bold"),
             bg="#edf1f5"
@@ -2388,7 +2433,8 @@ class RankingCalculator:
                 period_end,
                 recent_events,
                 score_breakdowns,
-                window
+                window,
+                rank_positions
             ),
             bg="#16365c",
             fg="white",
@@ -2404,7 +2450,8 @@ class RankingCalculator:
                 ranking,
                 recent_events,
                 score_breakdowns,
-                window
+                window,
+                rank_positions
             ),
             bg="#2471a3",
             fg="white",
