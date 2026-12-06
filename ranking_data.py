@@ -14,6 +14,10 @@ from csv_io import (
     write_events_csv,
     write_rankings_csv
 )
+from rankings_json_export import (
+    build_rankings_json_document,
+    write_rankings_json
+)
 
 
 GRADE_POINTS = {
@@ -540,6 +544,28 @@ class RankingData:
             score_breakdowns,
             rank_positions
         )
+
+    def build_rankings_json(
+        self,
+        ranking,
+        rank_positions,
+        recent_events,
+        score_breakdowns,
+        period_start,
+        period_end
+    ):
+        return build_rankings_json_document(
+            ranking,
+            rank_positions,
+            recent_events,
+            score_breakdowns,
+            period_start,
+            period_end
+        )
+
+    @staticmethod
+    def write_rankings_json(path, document):
+        write_rankings_json(path, document)
 
     def calculate_rankings(self, as_of=None):
         recent_events, period_start, period_end = events_in_last_24_months(

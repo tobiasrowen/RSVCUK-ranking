@@ -1640,6 +1640,65 @@ class RankingCalculator:
             parent=parent
         )
 
+    def export_rankings_json(
+        self,
+        ranking,
+        rank_positions,
+        recent_events,
+        score_breakdowns,
+        period_start,
+        period_end,
+        parent
+    ):
+
+        """Validate and export the previewed rankings as a portable JSON file."""
+
+        try:
+            document = self.data.build_rankings_json(
+                ranking,
+                rank_positions,
+                recent_events,
+                score_breakdowns,
+                period_start,
+                period_end
+            )
+        except ValueError as error:
+            messagebox.showerror(
+                "Ranking Export Validation Error",
+                f"Could not prepare the rankings file:\n{error}",
+                parent=parent
+            )
+            return
+
+        output_path = filedialog.asksaveasfilename(
+            parent=parent,
+            title="Export Rankings JSON for Upload",
+            initialfile="national-rankings.json",
+            defaultextension=".json",
+            filetypes=(("JSON files", "*.json"), ("All files", "*.*"))
+        )
+        if not output_path:
+            return
+
+        try:
+            self.data.write_rankings_json(output_path, document)
+        except (OSError, UnicodeEncodeError) as error:
+            messagebox.showerror(
+                "JSON Export Error",
+                f"Could not save the rankings file:\n{error}",
+                parent=parent
+            )
+            return
+
+        messagebox.showinfo(
+            "Rankings File Ready",
+            (
+                f"Saved rankings to:\n{output_path}\n\n"
+                "Review the preview above, then upload this file manually."
+            ),
+            parent=parent
+        )
+
 
     # ====================================================
     # 15. DISPLAY THE LEADERBOARD
@@ -1846,6 +1905,25 @@ class RankingCalculator:
                 score_breakdowns,
                 window,
                 rank_positions
+            ),
+            bg="#2471a3",
+            fg="white",
+            font=("Arial", 11, "bold"),
+            padx=12,
+            pady=8
+        ).pack(pady=(0, 15))
+
+        tk.Button(
+            window,
+            text="Export Rankings JSON for Upload",
+            command=lambda: self.export_rankings_json(
+                ranking,
+                rank_positions,
+                recent_events,
+                score_breakdowns,
+                period_start,
+                period_end,
+                window
             ),
             bg="#2471a3",
             fg="white",
