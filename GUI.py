@@ -241,19 +241,19 @@ class RankingCalculator:
 
     def show_help(self):
 
-        """Show instructions for entering, ranking, importing, and exporting results."""
+        """Display help for event entry, ranking, imports, and exports."""
 
         window = tk.Toplevel(self.root)
         window.title("RSVCUK Ranking Calculator Help")
         window.transient(self.root)
         window.configure(bg="#edf1f5")
 
-        screen_w = window.winfo_screenwidth()
-        screen_h = window.winfo_screenheight()
+        screen_width = window.winfo_screenwidth()
+        screen_height = window.winfo_screenheight()
         window.geometry(
-            f"{min(760, screen_w - 40)}x{min(620, screen_h - 60)}"
+            f"{min(760, screen_width - 40)}x{min(620, screen_height - 60)}"
         )
-        window.minsize(min(520, screen_w), min(400, screen_h))
+        window.minsize(min(520, screen_width), min(400, screen_height))
 
         tk.Label(
             window,
@@ -295,7 +295,8 @@ class RankingCalculator:
                 "Enter the event name, select its grade, and enter the start and "
                 "end dates as DD/MM/YYYY. Add each crew with its finishing place, "
                 "then select Save Event. Places must be unique and run from 1 to "
-                "the number of crews. Saved events are stored locally on this computer."
+                "the number of crews. Saved events are stored locally on this "
+                "computer."
             ),
             (
                 "2. Edit or remove results",
@@ -313,11 +314,12 @@ class RankingCalculator:
             (
                 "4. How rankings are calculated",
                 "Calculate Rankings uses events whose end dates fall within the "
-                "latest 24 months, including the cutoff date and today. Event "
-                "grades are worth 200, 100, or 50 starting points. For each event, "
-                "points are rounded from E × (N − P + 1) ÷ N, where E is the grade "
-                "value, N is the number of crews, and P is the finishing place. "
-                "Event points are added across the period."
+                "latest 24 months, including the cutoff date and today. Grade 1 "
+                "(Nationals) is worth 200 points, Grade 2 (Open Meeting) 100, and "
+                "Grade 3 (Other) 50. For each event, points are calculated as "
+                "E * (N - P + 1) / N and rounded to the nearest whole number. "
+                "Here, E is the grade value, N is the number of crews, and P is "
+                "the finishing place. Event points are added across the period."
             ),
             (
                 "5. Equal-point tie-breaks",
