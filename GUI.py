@@ -229,6 +229,129 @@ class RankingCalculator:
             bg="#16365c"
         ).pack()
 
+        tk.Button(
+            header,
+            text="Help",
+            command=self.show_help,
+            bg="white",
+            fg="#16365c",
+            padx=12
+        ).pack(side="right", padx=14, pady=4)
+
+
+    def show_help(self):
+
+        """Show instructions for entering, ranking, importing, and exporting results."""
+
+        window = tk.Toplevel(self.root)
+        window.title("RSVCUK Ranking Calculator Help")
+        window.transient(self.root)
+        window.configure(bg="#edf1f5")
+
+        screen_w = window.winfo_screenwidth()
+        screen_h = window.winfo_screenheight()
+        window.geometry(
+            f"{min(760, screen_w - 40)}x{min(620, screen_h - 60)}"
+        )
+        window.minsize(min(520, screen_w), min(400, screen_h))
+
+        tk.Label(
+            window,
+            text="Using the Ranking Calculator",
+            font=("Arial", 17, "bold"),
+            bg="#16365c",
+            fg="white",
+            pady=12
+        ).pack(fill="x")
+
+        content = tk.Frame(window, padx=12, pady=12)
+        content.pack(fill="both", expand=True)
+        text = tk.Text(
+            content,
+            wrap="word",
+            font=("Arial", 10),
+            padx=12,
+            pady=10,
+            relief="flat"
+        )
+        scrollbar = ttk.Scrollbar(
+            content,
+            orient="vertical",
+            command=text.yview
+        )
+        text.configure(yscrollcommand=scrollbar.set)
+        text.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        text.tag_configure(
+            "heading",
+            font=("Arial", 11, "bold"),
+            foreground="#16365c",
+            spacing1=8
+        )
+
+        sections = (
+            (
+                "1. Add an event",
+                "Enter the event name, select its grade, and enter the start and "
+                "end dates as DD/MM/YYYY. Add each crew with its finishing place, "
+                "then select Save Event. Places must be unique and run from 1 to "
+                "the number of crews. Saved events are stored locally on this computer."
+            ),
+            (
+                "2. Edit or remove results",
+                "Select a saved event to view or edit its event details and crew "
+                "results. Use Remove Selected Event to delete saved events."
+            ),
+            (
+                "3. Import results",
+                "The standard event CSV import expects one row per crew with these "
+                "columns: event_name, grade, start_date, end_date, crew, position. "
+                "Sailwave import is for final series standings CSV files; you will "
+                "be asked to enter the event name, grade, and dates. It does not "
+                "read .blw files or combine raw multi-race results."
+            ),
+            (
+                "4. How rankings are calculated",
+                "Calculate Rankings uses events whose end dates fall within the "
+                "latest 24 months, including the cutoff date and today. Event "
+                "grades are worth 200, 100, or 50 starting points. For each event, "
+                "points are rounded from E × (N − P + 1) ÷ N, where E is the grade "
+                "value, N is the number of crews, and P is the finishing place. "
+                "Event points are added across the period."
+            ),
+            (
+                "5. Equal-point tie-breaks",
+                "When crews have equal total points, the newest event is compared "
+                "first, then earlier events. A crew entered in the newer event "
+                "takes precedence over one that was not; if both entered the same "
+                "event, the better finishing place takes precedence. Any tie still "
+                "unresolved shares the same rank."
+            ),
+            (
+                "6. Preview and export",
+                "After calculating, the leaderboard is the preview of the current "
+                "ranking. From that window you can view a crew's score breakdown "
+                "or export a PDF, CSV, or JSON file. The JSON file is standalone: "
+                "save national-rankings.json, review it, and upload it manually "
+                "wherever you publish rankings. The calculator does not connect "
+                "to or upload data to a website."
+            )
+        )
+        for heading, description in sections:
+            text.insert("end", f"{heading}\n", "heading")
+            text.insert("end", f"{description}\n\n")
+        text.configure(state="disabled")
+
+        tk.Button(
+            window,
+            text="Close",
+            command=window.destroy,
+            bg="#16365c",
+            fg="white",
+            padx=12,
+            pady=6
+        ).pack(pady=(0, 12))
+
 
     # ====================================================
     # 4. CREATE MAIN APPLICATION LAYOUT
