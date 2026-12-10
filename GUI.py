@@ -44,6 +44,7 @@ from ranking_data import (
     GRADE_POINTS,
     RankingData
 )
+from rankings_upload import RankingsUploadError, upload_rankings_json
 
 def auto_insert_date_separators(event):
 
@@ -563,10 +564,13 @@ class RankingCalculator:
                 "6. Preview and export",
                 "After calculating, the leaderboard is the preview of the current "
                 "ranking. From that window you can view a crew's score breakdown "
-                "or export a PDF, CSV, or JSON file. The JSON file is standalone: "
-                "save national-rankings.json, review it, and upload it manually "
-                "wherever you publish rankings. The calculator does not connect "
-                "to or upload data to a website."
+                "or export a PDF, CSV, or JSON file. Upload Rankings to Website "
+                "sends the same versioned JSON document to a configurable HTTP(S) "
+                "API using POST, PUT, or PATCH. Enter any required authentication "
+                "or other headers as a JSON object; these values are not saved. "
+                "This works with websites whose API accepts this JSON format. "
+                "A website that requires a different payload or a special upload "
+                "flow needs a site-specific adapter."
             )
         )
         for heading, description in sections:
@@ -2591,6 +2595,122 @@ class RankingCalculator:
             parent=parent
         )
 
+    def upload_rankings_to_website(
+        self,
+        ranking,
+        rank_positions,
+        recent_events,
+        score_breakdowns,
+        period_start,
+        period_end,
+        parent
+    ):
+        """Upload the previewed rankings to a user-provided JSON API."""
+
+        try:
+            document = self.data.build_rankings_json(
+                ranking,
+                rank_positions,
+                recent_events,
+                score_breakdowns,
+                period_start,
+                period_end
+            )
+        except ValueError as error:
+            messagebox.showerror(
+                "Ranking Upload Validation Error",
+                f"Could not prepare the rankings for upload:\n{error}",
+                parent=parent
+            )
+            return
+
+        window = tk.Toplevel(parent)
+        window.title("Upload Rankings to Website")
+        window.transient(parent)
+        window.resizable(False, False)
+        frame = tk.Frame(window, padx=16, pady=14)
+        frame.pack(fill="both", expand=True)
+
+        tk.Label(
+            frame,
+            text="API endpoint URL",
+            anchor="w"
+        ).grid(row=0, column=0, sticky="w", pady=(0, 4))
+        url_entry = ttk.Entry(frame, width=64)
+        url_entry.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+
+        tk.Label(
+            frame,
+            text="HTTP method",
+            anchor="w"
+        ).grid(row=2, column=0, sticky="w", pady=(0, 4))
+        method_choice = ttk.Combobox(
+            frame,
+            values=("POST", "PUT", "PATCH"),
+            state="readonly",
+            width=12
+        )
+        method_choice.set("POST")
+        method_choice.grid(row=3, column=0, sticky="w", pady=(0, 10))
+
+        tk.Label(
+            frame,
+            text='Optional request headers as JSON, e.g. {"Authorization":"Bearer token"}',
+            anchor="w"
+        ).grid(row=4, column=0, sticky="w", pady=(0, 4))
+        headers_input = tk.Text(frame, width=64, height=5, wrap="word")
+        headers_input.grid(row=5, column=0, sticky="ew", pady=(0, 4))
+        tk.Label(
+            frame,
+            text="Headers are only used for this upload and are not saved.",
+            anchor="w",
+            fg="#555555"
+        ).grid(row=6, column=0, sticky="w", pady=(0, 12))
+
+        def send_upload():
+            header_text = headers_input.get("1.0", "end").strip()
+            try:
+                headers = json.loads(header_text) if header_text else {}
+                if not isinstance(headers, dict):
+                    raise ValueError("Custom headers must be a JSON object.")
+                status, response_body = upload_rankings_json(
+                    url_entry.get(),
+                    method_choice.get(),
+                    document,
+                    headers
+                )
+            except (ValueError, RankingsUploadError) as error:
+                messagebox.showerror(
+                    "Rankings Upload Failed",
+                    str(error),
+                    parent=window
+                )
+                return
+
+            confirmation = f"Rankings uploaded successfully (HTTP {status})."
+            if response_body.strip():
+                confirmation += f"\n\nWebsite response:\n{response_body[:500]}"
+            messagebox.showinfo(
+                "Rankings Upload Complete",
+                confirmation,
+                parent=window
+            )
+            window.destroy()
+
+        button_row = tk.Frame(frame)
+        button_row.grid(row=7, column=0, sticky="e")
+        ttk.Button(
+            button_row,
+            text="Cancel",
+            command=window.destroy
+        ).pack(side="right", padx=(8, 0))
+        ttk.Button(
+            button_row,
+            text="Upload",
+            command=send_upload
+        ).pack(side="right")
+        url_entry.focus_set()
+
 
     # ====================================================
     # 15. DISPLAY THE LEADERBOARD
@@ -2767,6 +2887,25 @@ class RankingCalculator:
             bg="#edf1f5"
 
         ).pack(pady=10)
+
+        tk.Button(
+            window,
+            text="Upload Rankings to Website",
+            command=lambda: self.upload_rankings_to_website(
+                ranking,
+                rank_positions,
+                recent_events,
+                score_breakdowns,
+                period_start,
+                period_end,
+                window
+            ),
+            bg="#16365c",
+            fg="white",
+            font=("Arial", 11, "bold"),
+            padx=12,
+            pady=8
+        ).pack(pady=(0, 15))
 
         tk.Button(
             window,

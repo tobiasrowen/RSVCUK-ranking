@@ -1,8 +1,13 @@
+import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
 
 from ranking_data import DuplicateEventError, RankingData
+from rankings_upload import RankingsUploadError, upload_rankings_json
 
 
 class RankingFeatureTests(unittest.TestCase):
@@ -158,6 +163,67 @@ class RankingFeatureTests(unittest.TestCase):
             )
 
         self.assertEqual(len(context.exception.matches), 1)
+
+
+class RankingsUploadTests(unittest.TestCase):
+
+    def test_upload_sends_json_with_configured_method_and_headers(self):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.status = 201
+        response.read.return_value = b'{"published": true}'
+        document = {"schemaVersion": 1, "rankings": []}
+
+        with patch("rankings_upload.urllib.request.urlopen", return_value=response) as urlopen:
+            status, body = upload_rankings_json(
+                "https://example.test/api/rankings",
+                "put",
+                document,
+                {"Authorization": "Bearer test-token"}
+            )
+
+        request = urlopen.call_args.args[0]
+        self.assertEqual(status, 201)
+        self.assertEqual(body, '{"published": true}')
+        self.assertEqual(request.get_method(), "PUT")
+        self.assertEqual(json.loads(request.data.decode("utf-8")), document)
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-token")
+        self.assertEqual(
+            request.get_header("Content-type"),
+            "application/json; charset=utf-8"
+        )
+
+    def test_upload_rejects_invalid_url_method_and_header_values(self):
+        with self.assertRaises(ValueError):
+            upload_rankings_json("ftp://example.test/upload", "POST", {})
+        with self.assertRaises(ValueError):
+            upload_rankings_json("https://example.test/upload", "GET", {})
+        with self.assertRaises(ValueError):
+            upload_rankings_json(
+                "https://example.test/upload",
+                "POST",
+                {},
+                {"Authorization": "token\r\nInjected: true"}
+            )
+
+    def test_upload_reports_http_rejection(self):
+        error = HTTPError(
+            "https://example.test/api/rankings",
+            401,
+            "Unauthorized",
+            {},
+            io.BytesIO(b"Invalid API token")
+        )
+        with patch("rankings_upload.urllib.request.urlopen", side_effect=error):
+            with self.assertRaisesRegex(
+                RankingsUploadError,
+                "HTTP 401.*Invalid API token"
+            ):
+                upload_rankings_json(
+                    "https://example.test/api/rankings",
+                    "POST",
+                    {}
+                )
 
 
 if __name__ == "__main__":
