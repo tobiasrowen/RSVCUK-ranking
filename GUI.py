@@ -130,6 +130,9 @@ class RankingCalculator:
         # ------------------------------------------------
 
         self.data = RankingData()
+        self._theme_mode = "system"
+        self._ttk_style = ttk.Style(root)
+        self._original_ttk_theme = self._ttk_style.theme_use()
 
         # ------------------------------------------------
         # WINDOW SIZE
@@ -171,6 +174,7 @@ class RankingCalculator:
         self.root.bind("<Control-Shift-Z>", lambda event: self.redo())
         self.root.bind("<Control-f>", lambda event: self.event_search.focus_set())
         self.root.bind("<F1>", lambda event: self.show_help())
+        self.root.bind_all("<Map>", self._apply_theme_on_map, add="+")
 
     @property
     def events(self):
@@ -261,6 +265,7 @@ class RankingCalculator:
             ("Undo", self.undo),
             ("Redo", self.redo),
             ("Tools", self.show_tools_menu),
+            ("Dark Mode", self.toggle_dark_mode),
             ("Help", self.show_help)
         ):
             tk.Button(
@@ -317,6 +322,7 @@ class RankingCalculator:
             ("Check Data Integrity", self.show_integrity_check),
             ("Backup Database", self.backup_database),
             ("Restore Database", self.restore_database),
+            ("System Theme", self.use_system_theme),
             ("High Contrast Mode", self.toggle_high_contrast),
         )
         container = tk.Frame(window, bg="#edf1f5", padx=24, pady=14)
@@ -456,18 +462,196 @@ class RankingCalculator:
         return "break"
 
     def toggle_high_contrast(self):
-        """Toggle an improved high-contrast theme for the main window."""
+        """Toggle the high-contrast palette across the application."""
 
-        if getattr(self, "_high_contrast", False):
-            self.root.configure(bg="#edf1f5")
-            self.status_label.configure(bg="#dfe7ee", fg="#16365c")
-            self._high_contrast = False
+        if self._theme_mode == "high_contrast":
+            self._theme_mode = "system"
             self.set_status("Standard contrast enabled.")
         else:
-            self.root.configure(bg="black")
-            self.status_label.configure(bg="black", fg="white")
-            self._high_contrast = True
+            self._theme_mode = "high_contrast"
             self.set_status("High contrast enabled.")
+        self._apply_color_theme()
+
+    def toggle_dark_mode(self):
+        """Toggle the dark color theme across the application's windows."""
+
+        if self._theme_mode == "dark":
+            self._theme_mode = "system"
+            self.set_status("System theme enabled.")
+        else:
+            self._theme_mode = "dark"
+            self.set_status("Dark mode enabled.")
+        self._apply_color_theme()
+
+    def use_system_theme(self):
+        """Restore the platform's default Tk theme and original widget colors."""
+
+        self._theme_mode = "system"
+        self._apply_color_theme()
+        self.set_status("System theme enabled.")
+
+    def _apply_theme_on_map(self, event):
+        """Theme widgets as they appear, including dialogs opened later."""
+
+        if self._theme_mode != "system":
+            self._apply_color_theme(event.widget)
+
+    def _apply_color_theme(self, widget=None):
+        """Apply the selected palette while retaining each widget's original colors."""
+
+        dark = self._theme_mode == "dark"
+        high_contrast = self._theme_mode == "high_contrast"
+        if dark or high_contrast:
+            if "clam" in self._ttk_style.theme_names():
+                self._ttk_style.theme_use("clam")
+            self._configure_dark_ttk_styles(high_contrast)
+        else:
+            self._ttk_style.theme_use(self._original_ttk_theme)
+
+        if widget is None:
+            widget = self.root
+        self._apply_color_theme_to_widget(widget, dark, high_contrast)
+
+    def _apply_color_theme_to_widget(self, widget, dark, high_contrast):
+        """Set colors from the original widget palette, not its previous theme."""
+
+        if isinstance(widget, ttk.Widget):
+            if not hasattr(widget, "_ranking_original_style"):
+                widget._ranking_original_style = widget.cget("style")
+            if dark or high_contrast:
+                widget_class = widget.winfo_class()
+                if widget_class in {
+                    "TButton", "TCheckbutton", "TCombobox", "TEntry",
+                    "TFrame", "TLabel", "TScrollbar", "Treeview"
+                }:
+                    widget.configure(style=f"Dark.{widget_class}")
+            else:
+                widget.configure(style=widget._ranking_original_style)
+        else:
+            color_options = (
+                "background", "foreground", "activebackground",
+                "activeforeground", "disabledforeground", "highlightbackground",
+                "highlightcolor", "insertbackground", "selectbackground",
+                "selectforeground"
+            )
+            if not hasattr(widget, "_ranking_original_colors"):
+                original_colors = {}
+                for option in color_options:
+                    try:
+                        original_colors[option] = widget.cget(option)
+                    except tk.TclError:
+                        continue
+                widget._ranking_original_colors = original_colors
+
+            for option, original_color in widget._ranking_original_colors.items():
+                color = self._theme_color(option, original_color, dark, high_contrast)
+                try:
+                    widget.configure(**{option: color})
+                except tk.TclError:
+                    continue
+
+        for child in widget.winfo_children():
+            self._apply_color_theme_to_widget(child, dark, high_contrast)
+
+    def _theme_color(self, option, original_color, dark, high_contrast):
+        if high_contrast:
+            if option == "selectbackground":
+                return "white"
+            if option == "selectforeground":
+                return "black"
+            return "black" if "background" in option else "white"
+
+        if not dark:
+            return original_color
+
+        if option == "selectbackground":
+            return "#33495b"
+        if option == "selectforeground":
+            return "#e2e4e6"
+
+        normalized = original_color.lower()
+        if "background" in option:
+            return {
+                "#edf1f5": "#111214",
+                "#dfe7ee": "#191b1e",
+                "white": "#34373b",
+                "#16365c": "#0b1c2b",
+                "#2471a3": "#16405c",
+                "#218838": "#164625",
+                "#c0392b": "#63231f",
+                "black": "#000000"
+            }.get(normalized, original_color)
+        return {
+            "#16365c": "#c9cdd1",
+            "#555555": "#aeb4bb",
+            "#dce6f1": "#b7c0c8",
+            "white": "#c9cdd1",
+            "#ffffff": "#c9cdd1",
+            "black": "#c9cdd1"
+        }.get(normalized, original_color)
+
+    def _configure_dark_ttk_styles(self, high_contrast):
+        """Configure ttk styles used by the app while a dark palette is active."""
+
+        background = "black" if high_contrast else "#111214"
+        foreground = "white" if high_contrast else "#c9cdd1"
+        field_background = "black" if high_contrast else "#34373b"
+        button_background = "black" if high_contrast else "#24272b"
+        selected_background = "white" if high_contrast else "#33495b"
+        selected_foreground = "black" if high_contrast else "#e2e4e6"
+
+        style = self._ttk_style
+        style.configure("Dark.TFrame", background=background)
+        style.configure(
+            "Dark.TLabel",
+            background=background,
+            foreground=foreground
+        )
+        style.configure(
+            "Dark.TButton",
+            background=button_background,
+            foreground=foreground
+        )
+        style.map(
+            "Dark.TButton",
+            background=[("active", selected_background), ("pressed", selected_background)],
+            foreground=[("disabled", "#888888")]
+        )
+        style.configure(
+            "Dark.TEntry",
+            fieldbackground=field_background,
+            foreground=foreground,
+            insertcolor=foreground
+        )
+        style.configure(
+            "Dark.TCombobox",
+            fieldbackground=field_background,
+            background=button_background,
+            foreground=foreground,
+            arrowcolor=foreground
+        )
+        style.map(
+            "Dark.TCombobox",
+            fieldbackground=[("readonly", field_background)],
+            foreground=[("readonly", foreground)]
+        )
+        style.configure(
+            "Dark.Treeview",
+            background=field_background,
+            fieldbackground=field_background,
+            foreground=foreground
+        )
+        style.map(
+            "Dark.Treeview",
+            background=[("selected", selected_background)],
+            foreground=[("selected", selected_foreground)]
+        )
+        style.configure(
+            "Dark.Treeview.Heading",
+            background=button_background,
+            foreground=foreground
+        )
+        style.configure("Dark.TScrollbar", background=button_background)
 
 
     def show_help(self):
@@ -571,6 +755,13 @@ class RankingCalculator:
                 "This works with websites whose API accepts this JSON format. "
                 "A website that requires a different payload or a special upload "
                 "flow needs a site-specific adapter."
+            ),
+            (
+                "7. Appearance",
+                "By default, the calculator uses the platform's Tk widget theme "
+                "and its standard color palette. Open Tools to select Dark Mode "
+                "or High Contrast Mode. Select System Theme to restore the default "
+                "appearance."
             )
         )
         for heading, description in sections:
