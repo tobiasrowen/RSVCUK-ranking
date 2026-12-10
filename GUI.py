@@ -39,7 +39,11 @@ import json
 from pathlib import Path
 
 from pdf_export import build_rankings_pdf
-from ranking_data import GRADE_POINTS, RankingData
+from ranking_data import (
+    DuplicateEventError,
+    GRADE_POINTS,
+    RankingData
+)
 
 def auto_insert_date_separators(event):
 
@@ -332,6 +336,105 @@ class RankingCalculator:
             text="Close",
             command=window.destroy
         ).pack(pady=(0, 12))
+
+    def show_duplicate_event_dialog(self, candidate, matches, parent=None):
+        """Ask how to resolve a potential duplicate event."""
+
+        window = tk.Toplevel(parent or self.root)
+        window.title("Potential Duplicate Event")
+        window.transient(parent or self.root)
+        window.configure(bg="#edf1f5")
+        window.resizable(False, False)
+
+        tk.Label(
+            window,
+            text="Possible duplicate event found",
+            font=("Arial", 15, "bold"),
+            bg="#16365c",
+            fg="white",
+            pady=10
+        ).pack(fill="x")
+
+        body = tk.Frame(window, padx=18, pady=14, bg="#edf1f5")
+        body.pack(fill="both", expand=True)
+
+        incoming_dates = (
+            f"{candidate.get('start_date') or 'Undated'} to "
+            f"{candidate.get('end_date') or 'Undated'}"
+        )
+        tk.Label(
+            body,
+            text=(
+                f"Incoming event: {candidate['name']}\n"
+                f"{candidate['grade']}  |  {incoming_dates}\n"
+                f"{len(candidate['crews'])} crew result(s)"
+            ),
+            justify="left",
+            anchor="w",
+            bg="#edf1f5"
+        ).pack(fill="x", pady=(0, 10))
+
+        tk.Label(
+            body,
+            text="Matches:",
+            font=("Arial", 10, "bold"),
+            bg="#edf1f5"
+        ).pack(anchor="w")
+        match_choice = ttk.Combobox(
+            body,
+            state="readonly",
+            width=58
+        )
+        match_choice["values"] = tuple(
+            f"{match['event']['name']} - {'; '.join(match['reasons'])}"
+            for match in matches
+        )
+        match_choice.current(0)
+        match_choice.pack(fill="x", pady=(4, 10))
+
+        resolution = {"action": None}
+
+        def choose(action):
+            selected_index = match_choice.current()
+            if selected_index < 0:
+                selected_index = 0
+            resolution["action"] = action
+            resolution["duplicate_event"] = matches[selected_index]["event"]
+            window.destroy()
+
+        actions = tk.Frame(body, bg="#edf1f5")
+        actions.pack(fill="x", pady=(4, 0))
+        tk.Button(
+            actions,
+            text="Keep Both",
+            command=lambda: choose("keep"),
+            bg="#2471a3",
+            fg="white",
+            width=12
+        ).pack(side="left", padx=(0, 5))
+        tk.Button(
+            actions,
+            text="Merge",
+            command=lambda: choose("merge"),
+            width=12
+        ).pack(side="left", padx=5)
+        tk.Button(
+            actions,
+            text="Replace",
+            command=lambda: choose("replace"),
+            width=12
+        ).pack(side="left", padx=5)
+        tk.Button(
+            actions,
+            text="Cancel",
+            command=lambda: choose("cancel"),
+            width=12
+        ).pack(side="right")
+
+        window.geometry("620x260")
+        window.grab_set()
+        window.wait_window()
+        return resolution
 
     def undo(self, event=None):
         if self.data.undo():
@@ -1176,6 +1279,51 @@ class RankingCalculator:
                 start_date,
                 end_date
             )
+        except DuplicateEventError as error:
+            resolution = self.show_duplicate_event_dialog(
+                error.candidate,
+                error.matches,
+                parent=self.root
+            )
+            action = resolution["action"]
+            if action == "cancel":
+                return
+            try:
+                saved_event = self.data.save_current_event(
+                    name,
+                    grade,
+                    start_date,
+                    end_date,
+                    duplicate_action=action,
+                    duplicate_event=resolution.get("duplicate_event")
+                )
+            except (DuplicateEventError, ValueError) as resolution_error:
+                messagebox.showerror(
+                    "Duplicate Event",
+                    str(resolution_error),
+                    parent=self.root
+                )
+                return
+            except OSError as resolution_error:
+                messagebox.showerror(
+                    "Database Error",
+                    f"Could not save the ranking database:\n{resolution_error}",
+                    parent=self.root
+                )
+                return
+
+            self.refresh_saved_events()
+            self.refresh_crews()
+            self.event_name.delete(0, tk.END)
+            self.event_grade.current(0)
+            self.event_start_date.delete(0, tk.END)
+            self.event_end_date.delete(0, tk.END)
+            messagebox.showinfo(
+                "Event Saved",
+                f"{saved_event['name']} saved successfully.",
+                parent=self.root
+            )
+            return
         except ValueError as error:
             messagebox.showerror(
                 "Invalid Event",
@@ -1982,6 +2130,41 @@ class RankingCalculator:
 
         try:
             imported_count = self.data.import_events_csv(input_path)
+        except DuplicateEventError as error:
+            resolution = self.show_duplicate_event_dialog(
+                error.candidate,
+                error.matches,
+                parent=self.root
+            )
+            action = resolution["action"]
+            if action == "cancel":
+                return
+            try:
+                imported_count = self.data.import_events_csv(
+                    input_path,
+                    duplicate_action=action
+                )
+            except (DuplicateEventError, ValueError) as resolution_error:
+                messagebox.showerror(
+                    "CSV Import Error",
+                    str(resolution_error),
+                    parent=self.root
+                )
+                return
+            except OSError as resolution_error:
+                messagebox.showerror(
+                    "CSV Import Error",
+                    f"Could not import event results:\n{resolution_error}",
+                    parent=self.root
+                )
+                return
+            self.refresh_saved_events()
+            messagebox.showinfo(
+                "CSV Import Complete",
+                f"Imported {imported_count} event(s).",
+                parent=self.root
+            )
+            return
         except (OSError, ValueError) as error:
             messagebox.showerror(
                 "CSV Import Error",
@@ -2085,6 +2268,46 @@ class RankingCalculator:
                     end_date,
                     crews
                 )
+            except DuplicateEventError as error:
+                resolution = self.show_duplicate_event_dialog(
+                    error.candidate,
+                    error.matches,
+                    parent=editor
+                )
+                action = resolution["action"]
+                if action == "cancel":
+                    return
+                try:
+                    imported_count = self.data.save_imported_event(
+                        name,
+                        grade,
+                        start_date,
+                        end_date,
+                        crews,
+                        duplicate_action=action
+                    )
+                except (DuplicateEventError, ValueError) as resolution_error:
+                    messagebox.showerror(
+                        "Sailwave Import Error",
+                        str(resolution_error),
+                        parent=editor
+                    )
+                    return
+                except OSError as resolution_error:
+                    messagebox.showerror(
+                        "Sailwave Import Error",
+                        f"Could not save the Sailwave results:\n{resolution_error}",
+                        parent=editor
+                    )
+                    return
+                self.refresh_saved_events()
+                editor.destroy()
+                messagebox.showinfo(
+                    "Sailwave Import Complete",
+                    f"Imported {imported_count} crew result(s) for '{name}'.",
+                    parent=self.root
+                )
+                return
             except (OSError, ValueError) as error:
                 messagebox.showerror(
                     "Sailwave Import Error",

@@ -27,6 +27,19 @@ GRADE_POINTS = {
     "Grade 3 - Other": 50
 }
 
+
+class DuplicateEventError(ValueError):
+    """Raised when an event may duplicate one or more saved events."""
+
+    def __init__(self, candidate, matches):
+        self.candidate = candidate
+        self.matches = matches
+        names = ", ".join(match["event"]["name"] for match in matches)
+        super().__init__(
+            f"Potential duplicate event '{candidate['name']}' matches saved "
+            f"event(s): {names}. Choose how to resolve it."
+        )
+
 APP_DATA_DIRECTORY_NAME = "RSVCUK Ranking Calculator"
 LEGACY_DATABASE_FILE = Path(__file__).with_name("Ranking database")
 
@@ -301,6 +314,42 @@ def _validate_event(event, existing_events, ignore_event=None, allow_missing_dat
         "end_date": end_date,
         "crews": crews
     }
+
+
+def event_dates_overlap(first, second):
+    """Return whether two dated events have overlapping date ranges."""
+
+    if not first.get("start_date") or not first.get("end_date"):
+        return False
+    if not second.get("start_date") or not second.get("end_date"):
+        return False
+
+    try:
+        first_start = parse_event_date(first["start_date"], allow_iso=True)
+        first_end = parse_event_date(first["end_date"], allow_iso=True)
+        second_start = parse_event_date(second["start_date"], allow_iso=True)
+        second_end = parse_event_date(second["end_date"], allow_iso=True)
+    except ValueError:
+        return False
+
+    return first_start <= second_end and second_start <= first_end
+
+
+def crew_overlap_ratio(first, second):
+    """Return Jaccard overlap for crew names in two events."""
+
+    first_crews = {
+        crew["crew"].casefold()
+        for crew in first.get("crews", [])
+    }
+    second_crews = {
+        crew["crew"].casefold()
+        for crew in second.get("crews", [])
+    }
+    union = first_crews | second_crews
+    if not union:
+        return 0.0
+    return len(first_crews & second_crews) / len(union)
 
 
 class RankingData:
@@ -587,7 +636,108 @@ class RankingData:
             if crew["crew"] not in crew_names
         ]
 
-    def save_current_event(self, name, grade, start_date, end_date):
+    def find_duplicate_events(self, event):
+        """Find saved events that may be duplicates of an event candidate."""
+
+        matches = []
+        candidate_name = event["name"].strip().casefold()
+        candidate_crews = event.get("crews", [])
+
+        for saved_event in self.events:
+            reasons = []
+            if saved_event["name"].casefold() == candidate_name:
+                reasons.append("same event name")
+
+            overlap = crew_overlap_ratio(event, saved_event)
+            if event_dates_overlap(event, saved_event) and overlap >= 0.5:
+                reasons.append(
+                    f"overlapping dates and {round(overlap * 100)}% crew overlap"
+                )
+
+            if reasons:
+                matches.append({
+                    "event": saved_event,
+                    "reasons": reasons,
+                    "crew_overlap": overlap
+                })
+
+        return matches
+
+    @staticmethod
+    def _unique_event_name(events, name):
+        """Return name, or name (2), name (3), ... if it is in use."""
+
+        used_names = {event["name"].casefold() for event in events}
+        if name.casefold() not in used_names:
+            return name
+        suffix = 2
+        while f"{name} ({suffix})".casefold() in used_names:
+            suffix += 1
+        return f"{name} ({suffix})"
+
+    def replace_event(self, existing_event, incoming_event):
+        """Replace a saved event with a validated incoming event."""
+
+        if existing_event not in self.events:
+            raise ValueError("The matched event is no longer saved.")
+        updated_events = [
+            incoming_event if event is existing_event else event
+            for event in self.events
+        ]
+        self._commit_events(updated_events)
+
+    def merge_duplicate_event(self, existing_event, incoming_event):
+        """Merge incoming results into an existing event and replace it."""
+
+        if existing_event not in self.events:
+            raise ValueError("The matched event is no longer saved.")
+        merged_event = self._merge_event_records(existing_event, incoming_event)
+        merged_event = _validate_event(
+            merged_event,
+            self.events,
+            ignore_event=existing_event
+        )
+        self.replace_event(existing_event, merged_event)
+
+    @staticmethod
+    def _merge_event_records(existing_event, incoming_event):
+        """Merge crew results, preferring the incoming position for conflicts."""
+
+        merged_crews = {}
+        for crew in existing_event["crews"]:
+            key = crew["crew"].casefold()
+            merged_crews[key] = crew.copy()
+        for crew in incoming_event["crews"]:
+            key = crew["crew"].casefold()
+            merged_crews[key] = {
+                "crew": crew["crew"],
+                "position": crew["position"]
+            }
+
+        ordered_crews = sorted(
+            merged_crews.values(),
+            key=lambda result: (result["position"], result["crew"].casefold())
+        )
+        for position, crew in enumerate(ordered_crews, 1):
+            crew["position"] = position
+
+        return {
+            "name": incoming_event["name"],
+            "grade": incoming_event["grade"],
+            "start_date": incoming_event["start_date"],
+            "end_date": incoming_event["end_date"],
+            "crews": ordered_crews
+        }
+
+    def save_current_event(
+        self,
+        name,
+        grade,
+        start_date,
+        end_date,
+        duplicate_action="error",
+        duplicate_event=None
+    ):
         if not name or not self.current_crews:
             raise ValueError("Enter event name and add crews.")
 
@@ -599,8 +749,40 @@ class RankingData:
                 "end_date": end_date,
                 "crews": self.current_crews
             },
-            self.events
+            [],
+            allow_missing_dates=False
         )
+        matches = self.find_duplicate_events(event)
+
+        if matches and duplicate_action == "error":
+            raise DuplicateEventError(event, matches)
+        if matches and duplicate_action == "replace":
+            if duplicate_event is None:
+                raise ValueError("Choose a saved event to replace.")
+            event = _validate_event(
+                event,
+                self.events,
+                ignore_event=duplicate_event
+            )
+            self.replace_event(duplicate_event, event)
+            self.current_crews.clear()
+            return event
+        if matches and duplicate_action == "merge":
+            if duplicate_event is None:
+                raise ValueError("Choose a saved event to merge.")
+            event = _validate_event(
+                event,
+                self.events,
+                ignore_event=duplicate_event
+            )
+            self.merge_duplicate_event(duplicate_event, event)
+            self.current_crews.clear()
+            return event
+        if matches and duplicate_action == "keep":
+            event = dict(event)
+            event["name"] = self._unique_event_name(self.events, event["name"])
+
+        event = _validate_event(event, self.events)
         self._commit_events(self.events + [event])
         self.current_crews.clear()
         return event
@@ -655,38 +837,111 @@ class RankingData:
         ]
         self._commit_events(updated_events)
 
-    def save_imported_events(self, imported_events):
+    def save_imported_events(self, imported_events, duplicate_action="error"):
         validated_events = []
         existing_events = list(self.events)
+        imported_count = 0
         for event in imported_events:
             try:
                 validated_event = _validate_event(
                     event,
-                    existing_events + validated_events,
+                    [],
                     allow_missing_dates=True
                 )
             except (KeyError, TypeError) as error:
                 raise ValueError("Imported event data is incomplete or invalid.") from error
+
+            matches = []
+            for saved_event in existing_events + validated_events:
+                reasons = []
+                if saved_event["name"].casefold() == validated_event["name"].casefold():
+                    reasons.append("same event name")
+                overlap = crew_overlap_ratio(validated_event, saved_event)
+                if event_dates_overlap(validated_event, saved_event) and overlap >= 0.5:
+                    reasons.append(
+                        f"overlapping dates and {round(overlap * 100)}% crew overlap"
+                    )
+                if reasons:
+                    matches.append({
+                        "event": saved_event,
+                        "reasons": reasons,
+                        "crew_overlap": overlap
+                    })
+
+            if matches:
+                if duplicate_action == "error":
+                    raise DuplicateEventError(validated_event, matches)
+                if duplicate_action == "skip":
+                    continue
+                if duplicate_action == "skip":
+                    continue
+                if duplicate_action == "replace":
+                    matched_event = matches[0]["event"]
+                    if matched_event in existing_events:
+                        existing_events.remove(matched_event)
+                    existing_events.append(validated_event)
+                    imported_count += 1
+                    continue
+                if duplicate_action == "merge":
+                    matched_event = matches[0]["event"]
+                    merged_event = self._merge_event_records(
+                        matched_event,
+                        validated_event
+                    )
+                    if matched_event in existing_events:
+                        existing_events.remove(matched_event)
+                    existing_events.append(merged_event)
+                    imported_count += 1
+                    continue
+
+            if duplicate_action == "keep":
+                validated_event = dict(validated_event)
+                validated_event["name"] = self._unique_event_name(
+                    existing_events + validated_events,
+                    validated_event["name"]
+                )
+
+            validated_event = _validate_event(
+                validated_event,
+                existing_events + validated_events,
+                allow_missing_dates=True
+            )
             validated_events.append(validated_event)
+            imported_count += 1
 
-        self._commit_events(self.events + validated_events)
-        return len(validated_events)
+        if duplicate_action == "replace" or duplicate_action == "merge":
+            updated_events = existing_events
+        else:
+            updated_events = self.events + validated_events
+        self._commit_events(updated_events)
+        return imported_count
 
-    def save_imported_event(self, name, grade, start_date, end_date, crews):
+    def save_imported_event(
+        self,
+        name,
+        grade,
+        start_date,
+        end_date,
+        crews,
+        duplicate_action="error"
+    ):
         return self.save_imported_events([{
             "name": name,
             "grade": grade,
             "start_date": start_date,
             "end_date": end_date,
             "crews": crews
-        }])
+        }], duplicate_action=duplicate_action)
 
     def read_sailwave_results(self, path):
         return read_sailwave_results_csv(path)
 
-    def import_events_csv(self, path):
+    def import_events_csv(self, path, duplicate_action="error"):
         imported_events = read_events_csv(path)
-        return self.save_imported_events(imported_events)
+        return self.save_imported_events(
+            imported_events,
+            duplicate_action=duplicate_action
+        )
 
     def export_events_csv(self, path):
         write_events_csv(path, self.events)
