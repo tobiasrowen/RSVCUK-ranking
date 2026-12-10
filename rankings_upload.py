@@ -39,6 +39,7 @@ def upload_rankings_json(url, method, document, headers=None, timeout=20):
         "Accept": "application/json",
         "Content-Type": "application/json; charset=utf-8"
     }
+    # urllib controls these transport headers; allowing overrides can corrupt requests.
     restricted_headers = {
         "connection", "content-length", "host", "transfer-encoding"
     }
@@ -71,6 +72,7 @@ def upload_rankings_json(url, method, document, headers=None, timeout=20):
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
+            # Keep unexpected server responses useful without showing an unbounded body.
             body = response.read(4096).decode("utf-8", errors="replace")
             if not 200 <= response.status < 300:
                 detail = f": {body.strip()}" if body.strip() else ""
@@ -79,6 +81,7 @@ def upload_rankings_json(url, method, document, headers=None, timeout=20):
                     f"({response.status}){detail}"
                 )
             return response.status, body
+    # HTTPError is a URLError subclass, so handle it first to retain the status and body.
     except urllib.error.HTTPError as error:
         body = error.read(4096).decode("utf-8", errors="replace").strip()
         detail = f": {body}" if body else ""
